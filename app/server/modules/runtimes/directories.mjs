@@ -32,13 +32,14 @@ export function runtimeHome(root, record) {
   return path.join(root, layout);
 }
 // 系统父目录仅供穿越；不开放枚举。用户边界目录始终是 uid:1000 / 2770。
+function traversal(target, isolated) {
+  directory(target);
+  if (isolated) { fs.chownSync(target, 0, 1000); fs.chmodSync(target, 0o711); }
+}
 export function prepareDirectories(root, record, { isolated, workspace = path.join(root, 'workspace') }) {
   if (!/^[a-f0-9-]{36}$/.test(record.user_id)) throw new Error('无效 owner。');
   assertRealPath(root);
-  const parent = target => {
-    directory(target);
-    if (isolated) { fs.chownSync(target, 0, 1000); fs.chmodSync(target, 0o711); }
-  };
+  const parent = target => traversal(target, isolated);
   parent(path.join(root, '.data')); parent(path.join(root, '.data/users'));
   parent(path.join(root, '.runs')); parent(path.join(root, '.runs/users'));
   assertRealPath(path.dirname(workspace)); parent(workspace); parent(path.join(workspace, 'users'));
@@ -47,6 +48,22 @@ export function prepareDirectories(root, record, { isolated, workspace = path.jo
   for (const target of Object.values(paths)) {
     directory(target); assertRealPath(target);
     secureDirectory(target, record.uid, isolated);
+  }
+  return paths;
+}
+const AGENT_ID = /^(?:[a-zA-Z][a-zA-Z0-9_-]{0,63}|[a-z0-9-]{2,32})$/;
+// 多 Agent 的"家园"：默认 Agent 继续用上面的用户目录；其他 Agent 各有自己的 CODEX_HOME、工作区和运行日志。
+// 系统账号仍按用户（同一用户的 Agent 共用 uid），Agent 之间靠目录与服务端工具隔离。
+export function prepareAgentDirectories(root, record, agentId, options) {
+  if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new Error('无效 Agent id。');
+  const base = prepareDirectories(root, record, options);
+  const homes = path.join(root, '.data/users', record.user_id, 'agents');
+  traversal(homes, options.isolated); traversal(path.join(homes, agentId), options.isolated);
+  const paths = { codexHome: path.join(homes, agentId, 'codex'), workspaceDir: path.join(base.workspaceDir, 'agents', agentId),
+    runsDir: path.join(base.runsDir, 'agents', agentId) };
+  for (const target of [path.join(base.workspaceDir, 'agents'), path.join(base.runsDir, 'agents'), ...Object.values(paths)]) {
+    directory(target); assertRealPath(target);
+    secureDirectory(target, record.uid, options.isolated);
   }
   return paths;
 }

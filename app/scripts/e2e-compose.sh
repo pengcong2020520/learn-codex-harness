@@ -39,6 +39,8 @@ docker compose exec -T node-a node --test tests/design-check-uid.integration.mjs
 docker compose exec -T node-a node --test tests/uid.integration.mjs
 docker compose exec -T design-check node server/design-check/network-check.mjs
 docker compose exec -T design-check node server/design-check/lifecycle-check.mjs
+# 同一用户两个 Agent 各起一个真实 App Server（独立 CODEX_HOME），其他用户 uid 不可读。
+docker compose exec -T node-a node --test tests/multi-agent-uid.integration.mjs
 npm run -s test:deploy:integration
 # 只经 Compose 再起服务，核对同一账号仍能登录；扩容步骤保持独立。
 docker compose stop

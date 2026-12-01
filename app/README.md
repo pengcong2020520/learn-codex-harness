@@ -279,7 +279,7 @@ npm run cluster -- status
 | `AGENT_MAX_QUEUED` | `200` | 调整排队上限 |
 | `AGENT_RATE_LIMIT_PER_MINUTE` | `120` | 调整请求限流 |
 | `AGENT_MAX_SSE` | `20` | 调整事件连接上限 |
-| `AGENT_RUNTIME_LIMIT` | `4` | 降低活跃用户运行环境数量；允许 `1–4` |
+| `AGENT_RUNTIME_LIMIT` | `4` | 整机同时运行的 Codex 运行环境数量（多 Agent 时每个"用户 × Agent"一个，每用户最多 3 个）；允许 `1–8` |
 | `AGENT_MEMORY_ENABLED` | `false` | 评估原生记忆时再开启；挂知识库时保持关闭 |
 | `AGENT_MEMORY_USE` / `AGENT_MEMORY_GENERATE` | `true` / `true` | 总开关开启后控制使用与生成，还受 Agent 声明约束 |
 | `AGENT_BUDGET_DAILY_TOKENS` / `AGENT_BUDGET_MONTHLY_TOKENS` | 空 | 设置每日 / 每月 token 预算 |

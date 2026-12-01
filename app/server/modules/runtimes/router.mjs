@@ -1,7 +1,7 @@
 import { can } from '../hub/policy.mjs';
 import { EventEmitter } from 'node:events';
 import { currentIdentity, requireIdentity, runOwner } from '../accounts/context.mjs';
-import { busyError } from './pool.mjs';
+import { busyError, runtimeKey } from './pool.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 
 export function assertToolOwner(connectionOwner, task, session) {
@@ -26,11 +26,11 @@ export class RuntimeRouter extends EventEmitter {
       return value.rpc.request(method, params, { onSent });
     });
   }
-  attach(value, owner) {
+  attach(value, owner, agentId = null) {
     value.rpc.on('notification', message => {
       if (this.accepting === false) return;
       try { this.generation?.assert(); } catch { return; }
-      if (value.rpc.closing || this.pool.entries.get(owner)?.state !== 'ready') return;
+      if (value.rpc.closing || this.pool.entries.get(runtimeKey(owner, agentId))?.state !== 'ready') return;
       const thread = message.params?.threadId;
       // thread/start 的早到通知没有会话记录，SessionService 原本也会忽略。
       const session = thread && this.sessions?.sessions.get(thread);

@@ -25,6 +25,15 @@ export class RuntimeStore {
         SELECT $1,$2,COALESCE(MAX(uid)+1,10001),$3 FROM agent_data.user_runtimes RETURNING *`, [this.instanceId, owner, home])).rows[0];
     });
   }
+  // 多 Agent 模式下原来的用户目录（会话、记忆、文件）只归一个 Agent；按部署记一次，之后改 defaultAgent 也不搬家。
+  async claimHomeOwner(agentId) {
+    return transaction(this.pool, async client => {
+      await businessQuery(client, 'INSERT INTO agent_data.agent_home_owner(instance_id, agent_id) VALUES($1,$2) ON CONFLICT (instance_id) DO NOTHING', [this.instanceId, agentId]);
+      const owner = (await businessQuery(client, 'SELECT agent_id FROM agent_data.agent_home_owner WHERE instance_id=$1', [this.instanceId])).rows[0].agent_id;
+      if (owner !== agentId) throw new Error(`多 Agent 模式的默认 Agent 已固定为 ${owner}，它继承了原来的会话、记忆与文件；改默认 Agent 需要先迁移数据，当前不支持自动迁移。`);
+      return owner;
+    });
+  }
   async migrateLegacy(record, options, { hasProcesses = uidHasProcesses, migrateTree = migrateLegacyTree } = {}) {
     if (!options.isolated || !record.codex_home?.endsWith('/.data/codex')) return;
     runtimeHome(this.root, record); // validate the legacy layout before entering migration
