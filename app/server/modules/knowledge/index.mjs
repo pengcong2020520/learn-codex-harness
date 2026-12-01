@@ -12,11 +12,14 @@ import { AppError } from '../../../shared/errors.mjs';
 const fail = (text, code = 'KNOWLEDGE_INVALID') => { throw new AppError(text, 409, code); };
 const slugPattern = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$/;
 export class KnowledgeService extends Repository {
-  constructor(pool, scope, { agent, gate, resources, rag, sharding, redact = value => String(value) }) {
-    super(pool, scope); Object.assign(this, { agent, gate, resources, rag, redact, sharding });
+  // agents：多 Agent 时全部 Agent（挂载与生效模式按 Agent 记录）；同名知识库的绑定已由注册表保证一致（M4）。
+  constructor(pool, scope, { agent, agents = [agent], gate, resources, rag, sharding, redact = value => String(value) }) {
+    super(pool, scope); Object.assign(this, { agent, agents, gate, resources, rag, redact, sharding });
   }
+  // 当前 Agent 的生效模式；租约之外（单 Agent 或启动时）就是默认 Agent 的。
+  modesOf() { return this.agents.length > 1 ? this.modesByAgent.get(this.agent.definition.agent.id) || {} : this.modes; }
   async open() {
-    const bindings = validateKnowledgeBindings(this.agent.definition.bindings.knowledgeBases || {});
+    const bindings = validateKnowledgeBindings(Object.assign({}, ...this.agents.map(agent => agent.definition.bindings.knowledgeBases || {})));
     const existing = (await this.query('SELECT id,source_root,wiki_root,user_created FROM agent_data.knowledge_bases WHERE instance_id=$1 AND $2::uuid IS NOT NULL')).rows;
     validateKnowledgeBindings({ ...Object.fromEntries(existing.map(row => [row.id, { sourceRoot: row.source_root, wikiRoot: row.wiki_root }])), ...bindings });
     for (const [id, binding] of Object.entries(bindings)) {
@@ -34,26 +37,31 @@ export class KnowledgeService extends Repository {
     validateKnowledgeBindings(Object.fromEntries(registered.map(row => [row.id, { sourceRoot: row.source_root, wikiRoot: row.wiki_root }])));
     this.gate.knowledgeBases = Object.freeze(Object.fromEntries(registered.map(row => [row.id,
       Object.freeze({ sourceRoot: row.source_root, wikiRoot: row.wiki_root })])));
-    const ids = new Set();
-    this.modes = {};
     const modeBindings = { ...Object.fromEntries(registered.map(r => [r.id, { sourceRoot: r.source_root, wikiRoot: r.wiki_root }])), ...bindings };
-    for (const mount of declaredKnowledgeMounts(this.agent, registered.map(r => ({ ...r, type: 'knowledge' })))) {
+    this.modesByAgent = new Map();
+    for (const agent of this.agents) this.modesByAgent.set(agent.definition.agent.id, await this.mountModes(agent, registered, modeBindings));
+    this.modes = this.modesByAgent.get(this.agent.definition.agent.id);
+    return this;
+  }
+  async mountModes(agent, registered, modeBindings) {
+    const ids = new Set(), modes = {};
+    for (const mount of declaredKnowledgeMounts(agent, registered.map(r => ({ ...r, type: 'knowledge' })))) {
       if (!modeBindings[mount.kbId] || ids.has(mount.kbId) || !mount.actions.includes('read')) fail('知识库绑定缺失、重复或没有 read 权限。');
       ids.add(mount.kbId);
       const kb = (await this.query('SELECT * FROM agent_data.knowledge_bases WHERE instance_id=$1 AND $2::uuid IS NOT NULL AND id=$3', [mount.kbId])).rows[0];
       if (!kb) continue; // Explicitly deleted configured defaults stay deleted until POST /knowledge.
       // Effective mode changes only at service startup; queued tasks/Threads bind the resulting descriptor.
       const prepared = mount.mode === 'rag' && kb.index_revision && this.rag && await this.rag.ready(this, kb);
-      const previous = (await this.query('SELECT effective_mode FROM agent_data.knowledge_mounts WHERE instance_id=$1 AND agent_id=$3 AND kb_id=$4 AND $2::uuid IS NOT NULL', [this.agent.definition.agent.id, mount.kbId])).rows[0];
+      const previous = (await this.query('SELECT effective_mode FROM agent_data.knowledge_mounts WHERE instance_id=$1 AND agent_id=$3 AND kb_id=$4 AND $2::uuid IS NOT NULL', [agent.definition.agent.id, mount.kbId])).rows[0];
       if (mount.mode === 'rag' && previous?.effective_mode === 'rag' && !prepared) fail('已启用的 RAG 当前不可用；恢复配置或显式切回 Wiki 后重建索引。', 'RAG_NOT_READY');
       const effective = prepared ? 'rag' : 'wiki';
-      this.modes[mount.kbId] = effective;
+      modes[mount.kbId] = effective;
       if (!this.sharding || this.sharding.owns(kb.owner_id)) await withShardUser(kb.owner_id, () => this.query(`INSERT INTO agent_data.knowledge_mounts(instance_id,agent_id,kb_id,desired_mode,effective_mode)
         SELECT $1,$3,$4,$5,$6 WHERE $2::uuid IS NOT NULL ON CONFLICT(instance_id,agent_id,kb_id)
         DO UPDATE SET desired_mode=EXCLUDED.desired_mode,effective_mode=EXCLUDED.effective_mode`,
-      [this.agent.definition.agent.id, mount.kbId, mount.mode, effective]));
+      [agent.definition.agent.id, mount.kbId, mount.mode, effective]));
     }
-    return this;
+    return modes;
   }
   async kb(id, action = 'read', client = this.pool) {
     const row = (await this.query(`SELECT * FROM agent_data.knowledge_bases WHERE instance_id=$1 AND ${this.gate.permissionHub ? '$2::uuid IS NOT NULL' : 'owner_id=$2'} AND id=$3`, [id], client)).rows[0];
@@ -67,8 +75,8 @@ export class KnowledgeService extends Repository {
     const mounts = effectiveKnowledgeMounts(this.agent, this.gate.permissionHub);
     const owned = this.gate.permissionHub ? new Set(this.gate.permissionHub.visible().filter(r => r.type === 'knowledge').map(r => r.id)) : new Set((await this.query('SELECT id FROM agent_data.knowledge_bases WHERE instance_id=$1 AND owner_id=$2')).rows.map(row => row.id));
     return Promise.all(mounts.filter(m => owned.has(m.kbId)).map(async m => { const kb = await this.kb(m.kbId); return {
-      kbId: kb.id, title: kb.title || kb.id, visibility: kb.visibility, desiredMode: m.mode, effectiveMode: this.modes[kb.id] || 'wiki', indexRevision: kb.index_revision,
-      pending: m.mode !== (this.modes[kb.id] || 'wiki'), actions: m.actions
+      kbId: kb.id, title: kb.title || kb.id, visibility: kb.visibility, desiredMode: m.mode, effectiveMode: this.modesOf()[kb.id] || 'wiki', indexRevision: kb.index_revision,
+      pending: m.mode !== (this.modesOf()[kb.id] || 'wiki'), actions: m.actions
     }; }));
   }
   async ownerFiles(owner, client) {
@@ -91,7 +99,7 @@ export class KnowledgeService extends Repository {
     const remove = () => this.gate.permissionHub.deleteKnowledge(id, async (row, indexes, client) => {
       // Active in-memory contexts supplement durable starting/running task records.
       if ([...this.gate.runs.values()].some(run => run.context.policy?.resources.has(`knowledge:${id}`) &&
-          this.gate.permissionHub.run(run.context.policy, () => effectiveKnowledgeMounts(this.agent, this.gate.permissionHub).some(m => m.kbId === id))))
+          this.gate.permissionHub.run(run.context.policy, () => (this.agents.length > 1 ? this.agents : [this.agent]).some(agent => effectiveKnowledgeMounts(agent, this.gate.permissionHub).some(m => m.kbId === id)))))
         throw new AppError('知识库仍被执行中任务挂载。', 409, 'KNOWLEDGE_BUSY');
       if (indexes.some(i => i.manifest) && !this.rag) throw new AppError('需要恢复 RAG 配置后清理索引。', 409);
       for (const index of indexes) if (index.manifest) await this.rag.discard(index.manifest);
@@ -101,7 +109,8 @@ export class KnowledgeService extends Repository {
       else removeKnowledgeDirectories(workspace, binding);
     });
     const result = await (this.boundary ? this.boundary.run(remove) : remove());
-    delete this.modes[id];
+    if (this.agents.length > 1) for (const modes of this.modesByAgent.values()) delete modes[id];
+    else delete this.modes[id];
     return result;
   }
   async pages(kbId) {
@@ -217,7 +226,7 @@ export class KnowledgeService extends Repository {
   async search({ kbId, query, limit = 5 }) {
     const kb = await this.kb(kbId);
     if (typeof query !== 'string' || !query.trim() || query.length > 500 || !Number.isInteger(limit) || limit < 1 || limit > 20) fail('查询或 limit 无效。');
-    if (this.modes[kbId] === 'rag') return this.rag.search(this, kb, query, limit);
+    if (this.modesOf()[kbId] === 'rag') return this.rag.search(this, kb, query, limit);
     const pages = (await this.query(`SELECT p.slug FROM agent_data.wiki_pages p JOIN agent_data.knowledge_bases k ON k.instance_id=p.instance_id AND k.id=p.kb_id
       WHERE p.instance_id=$1 AND ${this.gate.permissionHub ? '$2::uuid IS NOT NULL' : 'k.owner_id=$2'} AND p.kb_id=$3 AND p.current_version IS NOT NULL ORDER BY p.slug LIMIT 201`, [kbId])).rows;
     const hits = [];

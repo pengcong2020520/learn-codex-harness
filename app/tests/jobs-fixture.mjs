@@ -104,12 +104,12 @@ export async function testDataFactory(config) {
   const repository = {
     saveAgent: async () => {},
     // 与 Repository.bind 的 ON CONFLICT 相同：id 已被别人占用时不能改 owner，否则后创建的会话会接管先创建的。
-    bind: async (id, hash, cwd) => {
+    bind: async (id, hash, cwd, name = '', agentId = null) => {
       const owner = currentIdentity().userId;
       const existing = rows.get(id);
-      if (existing && (existing.owner_id !== owner || existing.agent_hash !== hash))
+      if (existing && (existing.owner_id !== owner || existing.agent_hash !== hash || existing.agent_id !== agentId))
         throw new AppError('会话归属或 Agent 版本冲突。', 409);
-      rows.set(id, { id, owner_id: owner, agent_hash: hash, cwd, name: existing?.name || 'fixture' });
+      rows.set(id, { id, owner_id: owner, agent_hash: hash, cwd, name: existing?.name || 'fixture', agent_id: agentId });
     },
     conversation: async id => { const row = rows.get(id); if (!row || row.owner_id !== currentIdentity().userId) throw new AppError('未找到本项目的这个会话。', 404, 'THREAD_NOT_FOUND'); return row; },
     listConversations: async () => [...rows.values()].filter(row => row.owner_id === currentIdentity().userId),

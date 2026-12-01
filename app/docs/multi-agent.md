@@ -1,0 +1,62 @@
+# 一个部署放多个 Agent
+
+同一个部署可以声明 1–8 个 Agent。每个用户与每个 Agent 的组合有自己的 Codex App Server、`CODEX_HOME` 和私有工作目录；会话创建时绑定 Agent，之后的消息、任务、工具调用和恢复都回到这个 Agent。
+
+## 配置
+
+在 `config/runtime/project.json` 里用 `agentDefinitions` 和 `defaultAgent` 代替 `agentDefinition`：
+
+```json
+{
+  "agentDefinitions": ["agents/writing/agent.json", "agents/reviewer/agent.json"],
+  "defaultAgent": "writing-assistant"
+}
+```
+
+`defaultAgent` 填 Agent 的 `agent.id`。设置了 `AGENT_DEFINITION` 时仍按单 Agent 运行。运行 `npm run agent:check -- config/runtime/project.json` 会逐个检查 Agent，并检查下面这些约束：
+
+- id 不能重复，`defaultAgent` 必须在列表里，并开放对话出口（`exits.chat`）；
+- 所有 Agent 的 `bindings.workspaceDir` 指向同一个工作区；
+- 委派目标必须在列表里，并开放 `exits.post`；
+- 同一个 `kbId` 在不同 Agent 中的 `sourceRoot`、`wikiRoot` 必须相同，它们共用同一个知识库；
+- 默认 Agent 的资料源、产物目录与任何知识库目录都不能覆盖 `agents/`。
+
+`schemaVersion` 1.0–1.2 的 Agent 只开放对话出口。多 Agent 需要 PostgreSQL 数据层，暂不支持打开集群。
+
+## 家园与路径
+
+默认 Agent 继承原来的用户目录、会话、记忆和文件。第一次以多 Agent 模式启动时，部署会记下默认 Agent；之后改 `defaultAgent` 会拒绝启动，因为原来的数据需要先迁移，当前不自动迁移。
+
+其他 Agent 的家园：
+
+| 内容 | 位置 |
+| --- | --- |
+| 原生历史与配置（`CODEX_HOME`） | `.data/users/<用户>/agents/<id>/codex` |
+| Codex 工作目录 | `workspace/users/<用户>/agents/<id>` |
+| 运行日志 | `.runs/users/<用户>/agents/<id>` |
+
+文件工具仍以用户工作区为根，非默认 Agent 声明的资料源、产物目录和工作流写入范围会自动加上 `agents/<id>/` 前缀。例如 `outputs` 实际是 `agents/reviewer/outputs`，角色说明里给模型看的也是加了前缀的路径。所以一个 Agent 写不到另一个 Agent 的产物目录。知识库不加前缀，按 Hub 规则共用；Agent 挂载了某个知识库，就能读它的原文。
+
+每个家园只安装该 Agent 白名单里的 Skill，以及 Hub 允许这个用户使用的个人 Skill。
+
+## 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /agents` | 当前用户能对话的 Agent：`id`、`name`、`description`、`identity`、`starters`、`isDefault`。Hub 套餐不允许的 Agent 和只开放岗位出口的 Agent 不列出 |
+| `POST /sessions` | `{ "agent": "<id>" }` 在指定 Agent 下新建会话；不写用默认 Agent。返回的会话带 `agentId` |
+| 无会话的接口加 `?agent=<id>` | 如 `GET /workbench?agent=reviewer`、`GET /tools?agent=reviewer`、`GET /workspace?agent=reviewer`，按该 Agent 的能力与资料范围返回 |
+| 带会话的接口 | `threadId` 决定 Agent，`?agent=` 不参与选择；每次请求都按当前套餐复查，套餐收回后返回 404 |
+| `GET /sessions` | 每个会话带 `agentId`；单 Agent 部署为 `null` |
+
+不存在或套餐不允许的 Agent 返回 404；只开放岗位出口（`exits.chat: false`）的 Agent 返回 403 `AGENT_CHAT_CLOSED`。默认 Agent 总是可用，其他 Agent 要在用户套餐的 `agents` 里写它的包目录名，例如 `agents/reviewer/` 对应 `reviewer`；管理员不受套餐限制。
+
+## 运行环境上限
+
+每个用户最多同时运行 3 个 Agent 进程，整机由 `AGENT_RUNTIME_LIMIT` 限制（默认 4，允许 1–8）。满额时先回收该用户最久未用的空闲进程，再回收整机最久未用的空闲进程；都在忙时返回 503 `RUNTIME_BUSY`，稍后重试。一个 Agent 的进程崩溃，只把这个 Agent 执行中的任务标成待核对，同一用户的其他 Agent 照常执行。
+
+## 当前限制
+
+- 上传（`inputs/uploads/`）、草稿（`inputs/drafts/`）、设计工作室的产物路径和 HTML 预览仍按默认 Agent 的目录，非默认 Agent 暂不能使用。
+- 网页还没有 Agent 列表和切换，需要通过接口选择 Agent。
+- 某个 Agent 的定义、角色或 Skill 改动后，只停这个 Agent 的会话与任务；重新加载需要受控重启服务。

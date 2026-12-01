@@ -160,6 +160,10 @@ npm run agent:new -- my-agent
 
 修改定义、角色或 Skill 后，运行 `npm run up` 重建并重启，新建会话。运行期间检测到这些配置变化，会停止后续调用；已有会话不会自动接受不兼容的权限变化。
 
+### 一个部署放多个 Agent
+
+在 `config/runtime/project.json` 里写 `agentDefinitions`（1–8 个 Agent 文件）和 `defaultAgent`，同一个部署就能同时提供多个 Agent。每个用户与每个 Agent 各有一个 Codex 进程和私有目录，会话创建时选定 Agent，之后都回到这个 Agent。默认 Agent 继承原来的会话与文件；其他 Agent 的资料与产物放在用户工作区的 `agents/<id>/` 下。配置、接口与限制见 [多 Agent 说明](docs/multi-agent.md)。
+
 ## 日常运维
 
 | 命令 | 用途 |
@@ -303,6 +307,7 @@ Codex App Server 负责原生执行循环；脚手架在外层提供常驻服务
 - 角色评测的在线执行器尚未适配当前多用户与集群运行方式，不能把已有评测命令当作脚手架上线验收。
 - 管理员网页尚未实现；账号维护使用上述命令。
 - 当前按用户隔离进程、uid 与文件目录；按用户的容器级隔离属于生产加固工作。
+- 多 Agent 需要 PostgreSQL，暂不支持集群；网页还没有 Agent 切换，非默认 Agent 暂不能上传文件和预览 HTML，见 [多 Agent 说明](docs/multi-agent.md#当前限制)。
 
 ## 上传 PRD 与参考图
 

@@ -22,7 +22,7 @@ import { MessageService } from "./modules/messages/index.mjs";
 import { createHttpService } from "./modules/http/index.mjs";
 import { ToolManager } from "./modules/tools/index.mjs";
 import { RunMaintenance } from "./modules/maintenance/index.mjs";
-import { loadAgentRegistry, assertMultiAgentCluster, MULTI_DISABLED_ERROR } from "./modules/agents/registry.mjs";
+import { loadAgentRegistry, assertMultiAgentCluster, knowledgeAgent } from "./modules/agents/registry.mjs";
 import { ExecutionBoundary } from "./modules/agents/boundary.mjs";
 import { createFileTools } from "./modules/data/files.mjs";
 import { createUserFileTools } from "./modules/accounts/workspace.mjs";
@@ -43,7 +43,9 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
   // 单 Agent 沿用已选定的定义文件；多 Agent 从 project.json 装载并完整校验整个注册表。
   const agentRegistry = loadAgentRegistry(config.root, { requested: config.multiAgent ? undefined : config.agentFile, clusterNodes: config.clusterNodes });
   assertMultiAgentCluster(agentRegistry.isMulti, { clusterNodes: config.clusterNodes });
-  if (agentRegistry.isMulti) throw new Error(MULTI_DISABLED_ERROR);
+  const multi = agentRegistry.isMulti;
+  // 多 Agent 的会话归属、家园主人与 Hub 授权都记在 PostgreSQL；没有数据层就无法按 Agent 路由。
+  if (multi && !config.data?.databaseUrl) throw new Error("多 Agent 需要 PostgreSQL 数据层，请配置 DATABASE_URL；或在 project.json 里只保留一个 agentDefinition。");
   const lifecycle = createLifecycle();
   const redact = createLogRedactor(config.launch.env.CODEX_API_KEY, [config.data?.databaseUrl, config.data?.redisUrl, config.rag?.apiKey, config.previewSecret]);
   const safeLog = value => log(redact(value));
@@ -58,6 +60,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     let media;
     const data = await dataFactory(config, { onLost: error => { databaseFailure = error; void messages?.fail(error); void engine?.close(); void media?.close(); } });
     lifecycle.defer(() => data.close());
+    if (multi && !(data.pool && data.scope)) throw new Error("多 Agent 需要 PostgreSQL 数据层，请配置 DATABASE_URL；或在 project.json 里只保留一个 agentDefinition。");
     const markUnconfirmed = config.sharding ? () => data.jobs.recover("节点已隔离，执行结果待核对。") : generation ? trackDispatch(data.jobs, data.pool, data.scope.instanceId) : null;
     // After term loss, only the next control may recover unfinished work.
     if (config.sharding) config.sharding.pool = data.pool;
@@ -71,30 +74,45 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
 
     // 2. 准备运行目录，由自己的服务自动启动本机 Codex。
     let agent = agentRegistry.defaultAgent;
+    const definitions = agentRegistry.list().map(entry => entry.definition);
     agent.repository = data.repository;
     const runtime = await prepareRun(config.launch, config.root, { workspaceDir: agent.workspacePath, instructions: agent.instructions });
     lifecycle.defer(() => finishRun(runtime.runDir));
+    const baseMemory = { ...config.memory };
     agent.configure(config, runtime);
+    // 其他 Agent 在配置副本上计算各自的记忆策略、核对工作流模型；不改默认 Agent 已写入的共享配置。
+    for (const other of definitions) if (other !== agent) {
+      other.repository = data.repository;
+      other.configure({ ...config, memory: { ...baseMemory }, launch: { ...config.launch,
+        catalog: config.launch.catalog && { ...config.launch.catalog, models: config.launch.catalog.models.map(model => ({ ...model })) } } }, runtime);
+    }
     const baseAgent = agent;
-    const localFiles = (data.scope ? createUserFileTools : createFileTools)(config.root, { workspaceDir: runtime.workspaceDir, sources: agent.sources,
-      outputs: agent.outputs, assertCurrent: () => { generation?.assert(); baseAgent.assertCurrent(); } });
+    // 多 Agent 时文件与资源的资料范围按调用时的 Agent 取；运行环境装配好之前只有默认 Agent。
+    let currentAgent = () => baseAgent;
+    const fileOptions = { workspaceDir: runtime.workspaceDir, sources: agent.sources, outputs: agent.outputs,
+      assertCurrent: () => { generation?.assert(); currentAgent().assertCurrent(); } };
+    if (multi) Object.defineProperties(fileOptions, { sources: { get: () => currentAgent().sources, enumerable: true }, outputs: { get: () => currentAgent().outputs, enumerable: true } });
+    const localFiles = (data.scope ? createUserFileTools : createFileTools)(config.root, fileOptions);
+    // 系统 Skill 按 id 去重登记权限；各 Agent 实际安装的仍是自己白名单里的版本。
+    const systemSkills = [...new Map(definitions.flatMap(definition => definition.skills).map(skill => [skill.id, skill])).values()];
     const permissionHub = data.pool ? new Hub({ pool: data.pool, instanceId: data.scope.instanceId, usage,
       systemSkills: () => baseAgent.skills,
       catalog: () => [
-        { type: 'agent', id: baseAgent.definition.agent.id, planId: path.basename(path.dirname(baseAgent.file)), deploymentDefault: true, scope: 'system', owner: null },
+        ...definitions.map(definition => ({ type: 'agent', id: definition.definition.agent.id, planId: path.basename(path.dirname(definition.file)), deploymentDefault: definition === baseAgent, scope: 'system', owner: null })),
         ...fs.readdirSync(path.join(config.root, 'config/tools')).filter(f => f.endsWith('.json')).map(file => {
           const group = JSON.parse(fs.readFileSync(path.join(config.root, 'config/tools', file)));
           return { type: 'tool_group', id: file.replace(/\.json$/, ''), scope: group.scope || 'system', owner: null, tools: group.enabled === false ? [] : group.tools.map(t => t.name) };
         }),
-        ...baseAgent.skills.map(skill => ({ ...skill, type: 'skill', scope: 'system', owner: null })),
+        ...(multi ? systemSkills : baseAgent.skills).map(skill => ({ ...skill, type: 'skill', scope: 'system', owner: null })),
       ] }) : null;
     const gate = data.scope ? new PermissionGate({ scope: data.scope, agent, permissionHub }) : null;
     lifecycle.defer(() => gate?.close());
-    const resources = data.resources?.({ files: localFiles, sources: agent.sources, outputs: agent.outputs, gate });
+    const resources = data.resources?.({ files: localFiles, sources: agent.sources, outputs: agent.outputs, ...(multi ? { policy: fileOptions } : {}), gate });
     const rag = gate ? await createRag(config.rag, path.join(config.root, '.data/knowledge/bm25'), usage) : null;
-    const knowledge = gate ? await runOwner(identity(config.root).ownerId, () => new KnowledgeService(data.pool, data.scope, { agent, gate, resources, rag, redact, sharding: config.sharding }).open()) : null;
+    const knowledge = gate ? await runOwner(identity(config.root).ownerId, () => new KnowledgeService(data.pool, data.scope, { agent, agents: definitions, gate, resources, rag, redact, sharding: config.sharding }).open()) : null;
     if (config.sharding) attachKnowledge({ accounts, knowledge, resources, permissionHub, gate }, config.sharding);
     if (knowledge) agent.knowledgeModes = knowledge.modes;
+    if (knowledge && multi) for (const definition of definitions) definition.knowledgeModes = knowledge.modesByAgent.get(definition.definition.agent.id);
     const files = resources ? { get workspace() { return localFiles.workspace; },
       design_path(args) { gate.check('read', { path: args.path }); return localFiles.design_path(args); },
       write_design_report(args) { gate.check('create', { path: args.path }); return localFiles.write_design_report(args); },
@@ -117,9 +135,11 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     // 提议任务的工具在消息服务就绪后才可用；之前调用会明确报错。
     const tasks = { propose: (context, args) => { if (!messages) throw new Error("任务服务尚未就绪。"); return messages.propose(context, args); } };
     const skillReader = { read: (name, file) => agent.readSkill(name, file) };
-    const tools = new ToolManager({ config, runtime, files, agent, gate, knowledge, tasks, skills: skillReader, media, boundary, log: safeLog, redact });
+    const tools = new ToolManager({ config, runtime, files, agent, agents: definitions, gate, knowledge, tasks, skills: skillReader, media, boundary, log: safeLog, redact });
     lifecycle.defer(() => tools.close());
-    const runtimes = createRuntimes({ config, data, agent, tools, cli, redact, log: safeLog, isolated, permissionHub });
+    const runtimes = createRuntimes({ config, data, agent, registry: multi ? agentRegistry : null, tools, cli, redact, log: safeLog, isolated, permissionHub });
+    // M1：旧目录、会话与记忆归第一次多 Agent 启动时的默认 Agent；之后改默认 Agent 拒绝启动。
+    if (multi) await runtimes.store.claimHomeOwner(baseAgent.definition.agent.id);
     if (permissionHub) permissionHub.syncSkills = owners => runtimes.syncSkills(owners);
     const rpc = runtimes.rpc;
     engine = rpc;
@@ -132,9 +152,14 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     tools.attach({ rpc, owners: () => [...sessions.sessions.values()].map(session => session.ownerId), isBusy: () => [...sessions.sessions.values()].some(session => session.activeTurnId), hub });
     const memory = runtimes.memory;
     // 协议、Skill、记忆核验在首次用户请求中完成，启动服务不预占用户进程。
-    for (const warning of agent.warnings) safeLog(warning);
+    for (const definition of definitions) for (const warning of definition.warnings) safeLog(multi ? `Agent ${definition.definition.agent.id}：${warning}` : warning);
     agent = runtimes.agent; config.agent = agent;
     if (gate) gate.agent = agent;
+    if (multi) {
+      currentAgent = () => agent;
+      if (knowledge) knowledge.agent = agent;
+      if (media) media.agent = agent;
+    }
     safeLog(`记忆配置：${config.memory.enabled ? "已开启" : "关闭"}（每用户独立，已开启不代表已生成）。`);
     // 启用门禁时使用 dynamicTools；按正在执行的 Thread / Turn 绑定可信权限上下文。
     if (gate) rpc.on('notification', message => {
@@ -161,8 +186,8 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     });
     generation?.assert();
     await messages.open();
-    if (knowledge) knowledge.withOwner = (owner, work) => rpc.withOwner(owner, work);
-    if (media) media.withOwner = (owner, work) => permissionHub.withUser(owner, () => rpc.withOwner(owner, work));
+    if (knowledge) knowledge.withOwner = (owner, work, kbId) => multi ? rpc.withAgent(owner, knowledgeAgent(agentRegistry, kbId), work) : rpc.withOwner(owner, work);
+    if (media) media.withOwner = (owner, work, agentId) => permissionHub.withUser(owner, () => multi ? rpc.withAgent(owner, agentId, work) : rpc.withOwner(owner, work));
     if (knowledge && rag && !validationOnly) {
       knowledge.worker = await new KnowledgeWorker(knowledge, data.queue.commands).open();
       lifecycle.defer(() => knowledge.worker.close());
@@ -178,7 +203,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     safeLog("缓存维护已启用：启动时及每小时检查；保留最近 5 次运行和 7 天内记录，不清理使用中的目录。");
 
     // 4. HTTP 按登录令牌验证用户；服务发现只发布地址。
-    const http = createHttpService({ config, uiAgent: baseAgent, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, usage, permissionHub, log: safeLog });
+    const http = createHttpService({ config, uiAgent: baseAgent, agentRegistry, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, usage, permissionHub, log: safeLog });
     lifecycle.defer(() => http.close());
     const url = externalHttp ? `http://${config.host}:${config.port}` : await http.listen();
     if (!externalHttp) publishConnection(config.root, { url }, lifecycle);
@@ -186,7 +211,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
 
     // 5. 就绪；客户端退出不触发这里的服务关闭。
     safeLog(`网络模式：${tools.registry.networkMode === "proxy-debug" ? "本地调试，信任 HTTPS 域名的代理 Fake-IP 映射；生产部署请设置 NODE_ENV=production" : "严格公网地址检查"}`);
-    safeLog(`Agent 服务已就绪：${url}\nAgent：${baseAgent.definition.agent.id}\n模型：${config.launch.model || "Codex 默认"}${config.launch.gateway ? "（经本机模型网关）" : ""}\n联网搜索：${config.launch.webSearch === "live" ? "开启（模型自带）" : "关闭"}\n资料目录：${runtime.workspaceDir}\n工具：允许范围已核验；数据层运行使用原生动态工具 + 任务门禁\n工具目录：config/tools/（空闲边界更新；权限契约变化后需新建会话）\n协议日志：${runtime.runDir}/protocol.jsonl\n另开终端运行 npm run chat；此终端 Ctrl+C 停止服务。`);
+    safeLog(`Agent 服务已就绪：${url}\nAgent：${multi ? `${definitions.map(definition => definition.definition.agent.id).join("、")}（默认 ${baseAgent.definition.agent.id}）` : baseAgent.definition.agent.id}\n模型：${config.launch.model || "Codex 默认"}${config.launch.gateway ? "（经本机模型网关）" : ""}\n联网搜索：${config.launch.webSearch === "live" ? "开启（模型自带）" : "关闭"}\n资料目录：${runtime.workspaceDir}\n工具：允许范围已核验；数据层运行使用原生动态工具 + 任务门禁\n工具目录：config/tools/（空闲边界更新；权限契约变化后需新建会话）\n协议日志：${runtime.runDir}/protocol.jsonl\n另开终端运行 npm run chat；此终端 Ctrl+C 停止服务。`);
     generation?.assert();
     const stopDispatch = () => {
       messages.stopping = true; rpc.accepting = false;

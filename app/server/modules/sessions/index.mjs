@@ -30,21 +30,26 @@ export class SessionService extends EventEmitter {
     // 每条回复各自的流式脱敏窗口；不挂在 turn 上，避免未脱敏的尾部进入快照。
     this.streams = new WeakMap();
     this.loading = new Map();
-    this.options = {
-      sandbox: config.agent?.execution.sandbox || "read-only",
-      approvalPolicy: config.agent?.execution.approvalPolicy || "never",
-      baseInstructions: config.agent?.instructions || "",
-      ...(config.launch.model ? { model: config.launch.model } : {}),
-      ...(config.launch.authMode === "apiKey" ? { modelProvider: "project_api" } : {})
-    };
     this.onNotification = message => {
-      const ownerId = this.sessions.get(message.params?.threadId)?.ownerId;
+      const session = this.sessions.get(message.params?.threadId), ownerId = session?.ownerId;
       if (message.runtimeOwner && message.runtimeOwner !== ownerId) return;
+      if (message.runtimeAgent !== undefined && message.runtimeAgent !== session?.agentId) return;
       return ownerId ? runOwner(ownerId, () => this.handleNotification(message)) : this.handleNotification(message);
     };
     rpc.on("notification", this.onNotification);
   }
 
+  // 按调用时的 Agent 取（多 Agent 时随运行环境租约变化）；单 Agent 下与启动时的值相同。
+  get options() {
+    const agent = this.config.agent;
+    return {
+      sandbox: agent?.execution.sandbox || "read-only",
+      approvalPolicy: agent?.execution.approvalPolicy || "never",
+      baseInstructions: agent?.instructions || "",
+      ...(this.config.launch.model ? { model: this.config.launch.model } : {}),
+      ...(this.config.launch.authMode === "apiKey" ? { modelProvider: "project_api" } : {})
+    };
+  }
   userOptions() {
     if (!this.permissionHub) return this.options;
     let web = false;
@@ -63,7 +68,7 @@ export class SessionService extends EventEmitter {
           result.hubKnowledge = effectiveKnowledgeMounts(this.config.agent, this.permissionHub).map(m => m.kbId).filter(id => visible.has(id));
           await this.repository.query('UPDATE agent_data.conversations SET hub_knowledge=$4 WHERE instance_id=$1 AND owner_id=$2 AND id=$3', [result.thread.id, result.hubKnowledge]);
         }
-        await this.rpc.request("thread/memoryMode/set", { threadId: result.thread.id, mode: this.config.memory.contribute ? "enabled" : "disabled" });
+        await this.rpc.request("thread/memoryMode/set", { threadId: result.thread.id, mode: (this.rpc.multi ? this.config.agent.memory : this.config.memory).contribute ? "enabled" : "disabled" });
       }
       return this.register(result);
     }, { allowBusy: true });
@@ -100,7 +105,7 @@ export class SessionService extends EventEmitter {
 
   register(result, missingTurns = []) {
     const thread = result.thread;
-    const session = { ownerId: currentIdentity()?.userId || this.repository?.ownerId, id: thread.id, cwd: thread.cwd || this.runtime.workspaceDir,
+    const session = { ownerId: currentIdentity()?.userId || this.repository?.ownerId, agentId: this.rpc.currentAgentId?.() ?? null, id: thread.id, cwd: thread.cwd || this.runtime.workspaceDir,
       name: thread.name || thread.preview || "新会话", model: result.model,
       modelProvider: result.modelProvider, activeTurnId: null, lastTurnId: null, missingTurns, turns: new Map() };
     this.sessions.set(session.id, session);
@@ -123,6 +128,8 @@ export class SessionService extends EventEmitter {
   }
 
   async ensure(threadId) {
+    // 多 Agent：会话只在它所属 Agent 的运行环境里恢复，调用方持有别的租约时改取该 Agent 的租约后重入。
+    if (this.rpc.multi && !await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.ensure(threadId));
     if (this.rpc.pool && !this.rpc.current()) return this.rpc.pool.withOwner(currentIdentity().userId, () => this.ensure(threadId));
     requireId(threadId, "会话 ID");
     const selected = await this.repository?.conversation(threadId);
@@ -334,13 +341,14 @@ export class SessionService extends EventEmitter {
     const session = this.sessions.get(threadId);
     if (!session) throw new AppError('会话不存在。', 404);
     if (currentIdentity()) can(currentIdentity(), 'read', { ...session, type: 'personal' });
-    return { id: session.id, name: session.name, model: session.model, modelProvider: session.modelProvider,
+    return { id: session.id, ...(session.agentId ? { agentId: session.agentId } : {}), name: session.name, model: session.model, modelProvider: session.modelProvider,
       activeTurnId: session.activeTurnId, lastTurnId: session.lastTurnId, missingTurns: session.missingTurns || [],
       turns: [...session.turns.values()].slice(-SESSION_TURN_LIMIT).map(copyTurn) };
   }
 
-  invalidateOwner(owner) {
-    for (const [id, session] of this.sessions) if (session.ownerId === owner) {
+  // agentId 只在多 Agent 时给出：一个 Agent 的进程回收只清它自己的会话缓存。
+  invalidateOwner(owner, agentId) {
+    for (const [id, session] of this.sessions) if (session.ownerId === owner && (agentId === undefined || session.agentId === agentId)) {
       clearTimeout(this.timers.get(id)); this.timers.delete(id); this.deltas.delete(id);
       this.starting.delete(id); this.sessions.delete(id);
     }

@@ -71,7 +71,8 @@ const api = createApi({
 | `GET /auth/me` | 当前登录用户 `{ user }` |
 | `POST /auth/logout` | `{}`，注销当前登录；前端清理本地凭据 |
 | `GET /sessions?q=...` | `{ sessions }`，当前用户可见会话 |
-| `POST /sessions` | `{}`，返回新会话，含 `id` |
+| `GET /agents` | `{ agents }`，当前用户能对话的 Agent，见 [多 Agent 说明](multi-agent.md#接口) |
+| `POST /sessions` | `{}`，返回新会话，含 `id`；多 Agent 部署可传 `{ agent }` 选择 Agent |
 | `POST /sessions/resume` | `{ threadId }`，恢复会话并返回其状态 |
 | `GET /state?threadId=...` | `{ session, queue }` |
 | `POST /messages` | `{ threadId, clientMessageId, text }`，返回 202 接收结果；回复通过事件流获取 |
