@@ -40,8 +40,9 @@ import { openData } from "./modules/data/index.mjs";
 // 主流程只组装模块：配置 → 独占锁 → 数据服务 → Codex → 业务模块 → HTTP → 就绪。
 export async function startAgentServer({ config = loadServerConfig(), cli, log = console.log, dataFactory = openData, validationOnly = false, generation, externalHttp = false } = {}) {
   if (generation) config = { ...config, generation };
-  const agentRegistry = config.agentRegistry || loadAgentRegistry(config.root, { requested: config.agentFile });
-  assertMultiAgentCluster(agentRegistry, { clusterNodes: config.clusterNodes, sharding: config.sharding });
+  // 单 Agent 沿用已选定的定义文件；多 Agent 从 project.json 装载并完整校验整个注册表。
+  const agentRegistry = loadAgentRegistry(config.root, { requested: config.multiAgent ? undefined : config.agentFile, clusterNodes: config.clusterNodes });
+  assertMultiAgentCluster(agentRegistry.isMulti, { clusterNodes: config.clusterNodes });
   if (agentRegistry.isMulti) throw new Error(MULTI_DISABLED_ERROR);
   const lifecycle = createLifecycle();
   const redact = createLogRedactor(config.launch.env.CODEX_API_KEY, [config.data?.databaseUrl, config.data?.redisUrl, config.rag?.apiKey, config.previewSecret]);

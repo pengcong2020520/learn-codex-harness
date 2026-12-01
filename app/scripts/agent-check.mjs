@@ -33,8 +33,9 @@ function resourceFile(directory, relative) {
   return file;
 }
 
-export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
-  if (path.basename(requested || '') === 'project.json') {
+export function checkAgent(requested, { root = PROJECT_ROOT, project = true } = {}) {
+  // project=false：注册表里逐项检查 Agent 时不再按 project.json 展开，避免引用自身时无限递归。
+  if (project && path.basename(requested || '') === 'project.json') {
     try {
       const project = JSON.parse(fs.readFileSync(path.resolve(root, requested), 'utf8'));
       if (project && Object.hasOwn(project, 'agentDefinitions')) return checkAgentProject(project, { root, projectFile: requested });
@@ -135,7 +136,7 @@ export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 
     let id = `第 ${index + 1} 项`;
     try { id = JSON.parse(fs.readFileSync(path.resolve(root, requested), 'utf8')).agent?.id || id; }
     catch { /* 文件错误由 checkAgent 定位。 */ }
-    rows.push(...checkAgent(requested, { root }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
+    rows.push(...checkAgent(requested, { root, project: false }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
   }
   try { loadAgentRegistry(root, { projectFile }); }
   catch (error) {

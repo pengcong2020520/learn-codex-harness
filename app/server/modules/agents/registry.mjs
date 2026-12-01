@@ -2,19 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { AgentDefinition } from "./index.mjs";
 import { readAgentSelection, selectAgentFile } from "./selection.mjs";
-
-export const MULTI_CLUSTER_ERROR = "多 Agent 暂不支持集群模式（分片迁移与副本尚未覆盖多个家园）";
-export const MULTI_DISABLED_ERROR = "多 Agent 模式尚未启用：当前版本只校验 agentDefinitions 配置，请先使用单个 agentDefinition。";
-
-export function assertMultiAgentCluster(registry, { clusterNodes, sharding, coordinated = false } = {}) {
-  if (registry?.isMulti && (coordinated || sharding || clusterNodes?.length > 1)) throw new Error(MULTI_CLUSTER_ERROR);
-}
+import { assertMultiAgentCluster } from "./multi-gate.mjs";
+export { MULTI_CLUSTER_ERROR, MULTI_DISABLED_ERROR, assertMultiAgentCluster, hasMultiAgentSelection } from "./multi-gate.mjs";
 
 const defaultConfigFile = "config/runtime/project.json";
 const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
+// 按路径段比较且不区分大小写：macOS 默认文件系统里 Agents 与 agents 是同一个目录。
 const coversPrivateHome = (workspace, value) => {
-  const target = path.resolve(workspace, value), privateRoot = path.join(workspace, "agents");
-  return target === privateRoot || target.startsWith(privateRoot + path.sep) || privateRoot.startsWith(target + path.sep);
+  const relative = path.relative(workspace, path.resolve(workspace, value));
+  const parts = relative ? relative.split(path.sep) : [];
+  return !parts.length || parts[0].toLowerCase() === "agents" || parts.every(part => part === "..");
 };
 
 function registryEntry(definition) {
@@ -54,7 +51,7 @@ function loadEntry(root, requested, index, defaultId, configFile) {
   } catch (error) { throw new Error(`${agentLabel(root, file, id)} 装载失败：${error.message} 请修正该 Agent 定义。`); }
 }
 
-export function loadAgentRegistry(root, { requested, clusterNodes, sharding, projectFile } = {}) {
+export function loadAgentRegistry(root, { requested, clusterNodes, projectFile } = {}) {
   const configFile = projectFile ? path.relative(root, path.resolve(root, projectFile)) : defaultConfigFile;
   // 环境选择仍沿用旧选择器，优先级高于 project.json 的多 Agent 声明。
   if (requested?.trim()) {
@@ -113,6 +110,6 @@ export function loadAgentRegistry(root, { requested, clusterNodes, sharding, pro
     if (!prior) knowledge.set(kbId, { id: entry.id, binding });
   }
   const registry = Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries] });
-  assertMultiAgentCluster(registry, { clusterNodes, sharding });
+  assertMultiAgentCluster(registry.isMulti, { clusterNodes });
   return registry;
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { loadAgentRegistry, MULTI_CLUSTER_ERROR, MULTI_DISABLED_ERROR } from '../server/modules/agents/registry.mjs';
 import { selectAgentFile, selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { loadServerConfig } from '../server/modules/config/index.mjs';
@@ -160,15 +161,43 @@ test('默认 Agent 的资料源和产物不能覆盖 agents/，非默认项可�
   assert.equal(loadAgentRegistry(root).defaultAgent.outputs.directory, 'agents2');
 });
 
-test('多 Agent 集群门禁在配置与协调入口阻止连接；单 Agent 不受限制', async t => {
+test('多 Agent 集群门禁：多个节点时在配置与协调入口阻止连接；compose 默认的单节点协调模式与单 Agent 不受限制', async t => {
   const root = projectRoot(t);
   assert.throws(() => loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' }), new RegExp(MULTI_CLUSTER_ERROR));
-  assert.throws(() => loadServerConfig(root, { AGENT_NODE_ID: 'node-a' }), new RegExp(MULTI_CLUSTER_ERROR));
+  assert.throws(() => loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b,node-c', AGENT_NODE_ID: 'node-b' }), new RegExp(MULTI_CLUSTER_ERROR));
+  const single = loadServerConfig(root, { AGENT_NODE_ID: 'node-a' });
+  assert.equal(single.multiAgent, true); assert.deepEqual(single.clusterNodes, ['node-a']);
   let connected = 0;
-  await assert.rejects(startCoordinatedServer({ config: { root, agentRegistry: loadAgentRegistry(root), clusterNodes: ['node-a'], data: {} }, env: {}, database: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
+  for (const config of [{ root, multiAgent: true, clusterNodes: ['node-a', 'node-b'], data: {} }, { root, clusterNodes: ['node-a', 'node-b'], data: {} }])
+    await assert.rejects(startCoordinatedServer({ config, env: { AGENT_NODE_ID: 'node-a' }, database: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
   assert.equal(connected, 0);
+  // 单节点协调模式越过门禁，继续走原有的节点身份校验。
+  await assert.rejects(startCoordinatedServer({ config: { root, multiAgent: true, clusterNodes: ['node-a'], data: {} }, env: { AGENT_NODE_ID: 'node-a' }, database: async () => { connected++; } }), /AGENT_NODE_KEY/);
   write(root, 'config/runtime/project.json', { agentDefinition: 'agents/studio/agent.json' });
   assert.deepEqual(loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' }).clusterNodes, ['node-a', 'node-b']);
+});
+
+test('配置模块只依赖 Node 内置模块与本仓库无依赖模块：配置向导在安装依赖前即可加载', () => {
+  const script = `import(${JSON.stringify(new URL('../server/modules/config/index.mjs', import.meta.url).href)}).then(() => process.stdout.write('ok'), error => { process.stdout.write(String(error.code)); process.exitCode = 1; })`;
+  const hooks = `export async function resolve(specifier, context, next) {
+    if (!specifier.startsWith('.') && !specifier.startsWith('node:') && !specifier.startsWith('file:')) throw Object.assign(new Error('blocked ' + specifier), { code: 'ERR_MODULE_NOT_FOUND' });
+    return next(specifier, context);
+  }`;
+  const loader = `data:text/javascript,${encodeURIComponent(`import { register } from 'node:module'; register(${JSON.stringify('data:text/javascript,' + encodeURIComponent(hooks))});`)}`;
+  const result = spawnSync(process.execPath, ['--import', loader, '--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(result.stdout, 'ok', result.stderr);
+});
+
+test('agents/ 覆盖检查不区分大小写；project.json 引用自身不会无限递归', t => {
+  const root = projectRoot(t), project = structuredClone(fixtureProject);
+  const file = path.join(root, project.agentDefinitions[0]), agent = JSON.parse(fs.readFileSync(file, 'utf8'));
+  agent.agent.outputs.directory = 'Agents/out';
+  fs.writeFileSync(file, JSON.stringify(agent));
+  assert.throws(() => loadAgentRegistry(root), /覆盖 agents\//);
+  project.agentDefinitions.push('config/runtime/project.json');
+  write(root, 'config/runtime/project.json', project);
+  const rows = checkAgent('config/runtime/project.json', { root });
+  assert.ok(rows.some(row => row.level === 'error'), formatAgentChecks(rows));
 });
 
 test('多 Agent 校验通过后，服务在数据连接与目录准备前报尚未启用', async t => {
@@ -176,7 +205,7 @@ test('多 Agent 校验通过后，服务在数据连接与目录准备前报尚�
   let connected = 0;
   await assert.rejects(startAgentServer({ config, dataFactory: async () => { connected++; } }), new RegExp(MULTI_DISABLED_ERROR));
   assert.equal(connected, 0);
-  await assert.rejects(startAgentServer({ config: { ...config, sharding: {} }, dataFactory: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
+  await assert.rejects(startAgentServer({ config: { ...config, clusterNodes: ['node-a', 'node-b'] }, dataFactory: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
   assert.equal(connected, 0);
 });
 

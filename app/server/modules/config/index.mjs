@@ -7,8 +7,8 @@ import { deploymentConfig } from "../deployment/index.mjs";
 import { budgetConfig } from "../usage/config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { selectAgentFile } from "../agents/selection.mjs";
-import { loadAgentRegistry, assertMultiAgentCluster } from "../agents/registry.mjs";
+import { selectAgentFile, selectDefaultAgentFile } from "../agents/selection.mjs";
+import { hasMultiAgentSelection, assertMultiAgentCluster } from "../agents/multi-gate.mjs";
 import { parseEnv } from "node:util";
 import { PROJECT_ROOT } from "../../../shared/paths.mjs";
 import { buildRestrictedLaunch } from "../codex/launch.mjs";
@@ -78,22 +78,14 @@ function partialSuffix(text, secret) {
   return 0;
 }
 
-function hasMultiAgentSelection(root) {
-  try {
-    const config = JSON.parse(readFileSync(path.join(root, "config/runtime/project.json"), "utf8"));
-    return config && typeof config === "object" && !Array.isArray(config) && Object.hasOwn(config, "agentDefinitions");
-  } catch { return false; }
-}
-
 
 export function loadServerConfig(root = PROJECT_ROOT, inherited = process.env) {
   const environment = loadEnvironment(root, inherited);
   const origins = allowedOrigins(environment);
   const nodes = clusterNodes(environment);
-  // 多 Agent 在解析模型或建立数据连接前完成交叉校验；单 Agent 保留原配置读取路径。
-  const multi = !environment.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(root);
-  const agentRegistry = multi ? loadAgentRegistry(root) : null;
-  assertMultiAgentCluster(agentRegistry, { clusterNodes: nodes, coordinated: Boolean(environment.AGENT_NODE_ID?.trim()) });
+  // 多 Agent 的完整校验在服务启动时进行（需要 ajv）；这里只判断写法并在建立连接前拦下多节点集群。
+  const multiAgent = !environment.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(root);
+  assertMultiAgentCluster(multiAgent, { clusterNodes: nodes });
   const rateLimit = replicationRateLimit(environment);
   const port = Number(environment.AGENT_PORT || 4340);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("AGENT_PORT 必须是 1 到 65535 的整数。");
@@ -147,5 +139,5 @@ export function loadServerConfig(root = PROJECT_ROOT, inherited = process.env) {
     const { productionNodeInputs } = await import('../deployment/production-inputs.mjs');
     return checkProduction(productionNodeInputs({ root, env: environment, registry, now: Date.now() }));
   };
-  return { productionReadiness, previewSecret: environment.AGENT_PREVIEW_SECRET, allowedOrigins: origins, clusterNodes: nodes, replicationRateLimit: rateLimit, authMemorySetting: environment.AGENT_MEMORY_ENABLED, deployment: deploymentConfig(environment), root, agentFile: agentRegistry?.defaultAgent.file || selectAgentFile(root, environment.AGENT_DEFINITION), agentRegistry, port, host, turnTimeoutMs, launch, memory, data, rag, registry, budget, media: { endpoint: gatewayEndpoint(environment) } };
+  return { productionReadiness, previewSecret: environment.AGENT_PREVIEW_SECRET, allowedOrigins: origins, clusterNodes: nodes, replicationRateLimit: rateLimit, authMemorySetting: environment.AGENT_MEMORY_ENABLED, deployment: deploymentConfig(environment), root, agentFile: multiAgent ? selectDefaultAgentFile(root) : selectAgentFile(root, environment.AGENT_DEFINITION), multiAgent, port, host, turnTimeoutMs, launch, memory, data, rag, registry, budget, media: { endpoint: gatewayEndpoint(environment) } };
 }
