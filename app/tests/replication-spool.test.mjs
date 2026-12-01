@@ -63,3 +63,11 @@ test('哈希未变：先算哈希后短路，不导出 tar、不建暂存目录'
  const changed=await spool.capture(record,token,async()=>({hash:'h2',files:[]}),hash=>hash==='h');
  assert.equal(changed.unchanged,undefined);assert.equal(exported,2);await changed.close();
 });
+
+test('多 Agent：快照按传输清单逐个导出每个 Agent 家园',async t=>{
+ const root=tempRoot(t),spool=new ReplicationSpool(root,{exporter,kinds:['home','workspace','agent:reviewer']});
+ const snapshot=await spool.capture(record,randomUUID(),async()=>({hash:'boundary hash',files:[]}));
+ assert.deepEqual(Object.keys(snapshot.archives),['home','workspace','agent:reviewer']);
+ assert.equal(fs.readFileSync(snapshot.archives['agent:reviewer'],'utf8'),'agent:reviewer captured bytes');
+ await snapshot.close();
+});

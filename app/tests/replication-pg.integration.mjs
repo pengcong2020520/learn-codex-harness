@@ -137,6 +137,12 @@ test('真实 PG：接管事务、SH001 位点与旧主隔离、三类任务、�
  await ctl.place();assert.equal((await ctl.rows()).find(r=>r.shard_id==='0').replica,null,'stale previous_primary must not reattach the current primary');
  // Missing local CODEX_HOME persists loss at conversation scope, without affecting new sessions.
  await admin.query('UPDATE agent_data.replication_positions SET epoch=4 WHERE user_id=$1',[user]);
+ // 多 Agent：只有 reviewer 的家园缺失时，只标记 reviewer 的会话；默认 Agent 已复制的任务保持完成。
+ await admin.query("UPDATE agent_data.conversations SET agent_id='reviewer' WHERE instance_id=$1 AND id='copied-empty'",[instance]);
+ await runOwner(user,()=>sb.recover(user,5,{missingHome:row=>row.agent_id==='reviewer'}));
+ assert.deepEqual((await admin.query("SELECT id,replica_missing FROM agent_data.conversations WHERE instance_id=$1 AND id IN ('copied-empty','replica-thread') ORDER BY id",[instance])).rows,
+  [{id:'copied-empty',replica_missing:true},{id:'replica-thread',replica_missing:false}]);
+ assert.equal((await admin.query("SELECT status FROM agent_data.tasks WHERE instance_id=$1 AND id='copied'",[instance])).rows[0].status,'completed');
  await runOwner(user,()=>sb.recover(user,5,{missingHome:true}));
  const lost=(await admin.query("SELECT replica_missing,paused FROM agent_data.conversations WHERE instance_id=$1 AND id='replica-thread'",[instance])).rows[0];
  assert.deepEqual(lost,{replica_missing:true,paused:true});

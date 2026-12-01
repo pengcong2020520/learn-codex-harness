@@ -79,6 +79,7 @@ const allowed = [
   ["scripts/cluster-migrate.mjs", "pool.query(`GRANT UPDATE(plan_id) ON agent_data.users TO ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
   ["scripts/cluster-migrate.mjs", "pool.query(`GRANT INSERT, UPDATE(last_seen_at, revoked_at) ON agent_data.auth_sessions TO ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
   ["scripts/cluster-migrate.mjs", "pool.query(`GRANT INSERT ON agent_data.agent_versions TO ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
+  ["scripts/cluster-migrate.mjs", "pool.query(`REVOKE UPDATE, DELETE ON agent_data.agent_home_owner FROM ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
   ["scripts/cluster-migrate.mjs", "pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA agent_data TO ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
   ["scripts/cluster-migrate.mjs", "pool.query(`REVOKE INSERT, UPDATE, DELETE ON agent_data.migrations FROM ${role}`", "maintenance 运维连接配置全局表最小列权限。"],
   ["scripts/cluster-migrate.mjs", "pool.query(`REVOKE INSERT, UPDATE, DELETE ON agent_data.cluster_term FROM ${role}`", "maintenance 运维连接配置全局表最小列权限。"],

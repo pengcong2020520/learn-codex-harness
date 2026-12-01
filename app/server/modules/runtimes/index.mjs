@@ -146,6 +146,8 @@ export function createRuntimes({ config, data, agent, registry = null, tools, cl
   router.generation = config.generation;
   return {
     pool, rpc: router, store,
+    // 有独立家园的 Agent（非默认）；集群迁移与副本按它们逐个传输 CODEX_HOME。
+    agentHomes: multi ? registry.list().map(entry => entry.id).filter(id => id !== homeAgent) : [],
     async waitSkills(owner) { await skillSync.get(owner); },
     async syncSkills(owners) {
       for (const owner of new Set(owners)) if (!config.sharding || await config.sharding.canDispatch(owner)) await withShardUser(owner, () => serialSkills(owner, async () => {

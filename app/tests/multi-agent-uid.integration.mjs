@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { prepareDirectories, prepareAgentDirectories } from '../server/modules/runtimes/directories.mjs';
-import { userFileOperation } from '../server/modules/runtimes/user-files.mjs';
+import { userFileOperation, readAsUser } from '../server/modules/runtimes/user-files.mjs';
+import { exportTree, importTree } from '../server/modules/sharding/transfer.mjs';
 import { buildRestrictedLaunch } from '../server/modules/codex/launch.mjs';
 import { CodexConnection } from '../server/modules/codex/connection.mjs';
 
@@ -77,4 +78,43 @@ test('多 Agent 家园：同一用户两个 Agent 各用独立 CODEX_HOME 启动
     assert.equal(denied.stdout.trim(), 'EACCES');
   }
   assert.deepEqual(mode(other.codexHome), { uid: UID_B, gid: 1000, mode: 0o2770 });
+});
+
+test('多 Agent 家园迁移：agent:<id> 以用户 uid 导出导入，跳过 tmp/，保留私有属主，替换旧树时按 uid 清理', { skip: !linuxUid && '需要可切换 uid/gid 的 Linux 环境' }, async t => {
+  const probe = spawnSync(process.execPath, ['-e', ''], { uid: UID_A, gid: UID_A, cwd: '/' });
+  if (probe.error?.code === 'EPERM') return t.skip('当前 Linux 环境不允许切换 uid/gid');
+  const roots = ['source', 'target'].map(label => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `app-agent-move-${label}-`))); fs.chmodSync(root, 0o755); return root;
+  });
+  // 私有目录属于用户 uid；清理时用 CHOWN 交回服务再删，不依赖 DAC 能力，也不跟随链接。
+  t.after(() => {
+    const allow = dir => {
+      if (!fs.lstatSync(dir).isDirectory()) return;
+      fs.chownSync(dir, 0, 1000); fs.chmodSync(dir, 0o700);
+      for (const name of fs.readdirSync(dir)) allow(path.join(dir, name));
+    };
+    for (const root of roots) { allow(root); fs.rmSync(root, { recursive: true, force: true }); }
+  });
+  const record = { user_id: A, uid: UID_A, codex_home: path.join(roots[0], '.data/users', A, 'codex') };
+  const homes = roots.map(root => prepareAgentDirectories(root, record, 'beta', { isolated: true }).codexHome);
+  const seed = asUser(UID_A, `const fs=require('node:fs'),p=require('node:path'),h=process.argv[1];
+    fs.mkdirSync(p.join(h,'private'),{mode:0o700});fs.chmodSync(p.join(h,'private'),0o700);
+    fs.writeFileSync(p.join(h,'private/history.txt'),'reviewer-history',{mode:0o600});
+    fs.mkdirSync(p.join(h,'tmp/arg0/agent-fixture'),{recursive:true});
+    fs.symlinkSync('/bin/true',p.join(h,'tmp/arg0/agent-fixture/apply_patch'));`, homes[0]);
+  assert.equal(seed.status, 0, seed.stderr);
+  // 目标节点上已有一份旧家园：发布后整体替换，旧树以用户 uid 清理掉。
+  const stale = asUser(UID_A, `require('node:fs').writeFileSync(require('node:path').join(process.argv[1],'stale.txt'),'old',{mode:0o600})`, homes[1]);
+  assert.equal(stale.status, 0, stale.stderr);
+  const transfer = exportTree(roots[0], record, 'agent:beta');
+  try { await importTree(roots[1], record, 'agent:beta', transfer.stream, async () => {}, { keepPrevious: false }); await transfer.done; }
+  finally { await transfer.stop(); }
+  const copy = path.join(homes[1], 'private/history.txt');
+  assert.equal((await readAsUser(UID_A, copy, { maxBytes: 128 })).toString(), 'reviewer-history');
+  const stat = asUser(UID_A, `const s=require('node:fs').statSync(process.argv[1]);console.log(JSON.stringify([s.uid,s.gid,s.mode&511]));`, copy);
+  assert.equal(stat.status, 0, stat.stderr); assert.deepEqual(JSON.parse(stat.stdout), [UID_A, UID_A, 0o600]);
+  assert.deepEqual(mode(homes[1]), { uid: UID_A, gid: 1000, mode: 0o2770 });
+  assert.equal(fs.existsSync(path.join(homes[1], 'tmp')), false, 'Codex 运行时的 tmp/ 不复制');
+  assert.equal(fs.existsSync(path.join(homes[1], 'stale.txt')), false);
+  assert.deepEqual(fs.readdirSync(path.dirname(homes[1])), ['codex'], '不留暂存或旧树');
 });

@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadAgentRegistry, knowledgeAgent, MULTI_CLUSTER_ERROR } from '../server/modules/agents/registry.mjs';
+import { loadAgentRegistry, knowledgeAgent } from '../server/modules/agents/registry.mjs';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
 import { selectAgentFile, selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { loadServerConfig } from '../server/modules/config/index.mjs';
 import { startAgentServer } from '../server/main.mjs';
 import { startCoordinatedServer } from '../server/modules/coordination/node.mjs';
 import { checkAgent, formatAgentChecks } from '../scripts/agent-check.mjs';
+import { nodeKeyHash } from '../server/modules/sharding/routing.mjs';
 
 const app = path.resolve(import.meta.dirname, '..');
 const fixtureProject = JSON.parse(fs.readFileSync(path.join(app, 'tests/fixtures/registry/project.json'), 'utf8'));
@@ -169,20 +170,18 @@ test('默认 Agent 的资料源和产物不能覆盖 agents/，非默认项可�
   assert.equal(loadAgentRegistry(root).defaultAgent.outputs.directory, 'agents2');
 });
 
-test('多 Agent 集群门禁：多个节点时在配置与协调入口阻止连接；compose 默认的单节点协调模式与单 Agent 不受限制', async t => {
+test('多 Agent 可以配置多节点集群：配置与协调入口不再拒绝，继续走节点身份校验与数据库连接', async t => {
   const root = projectRoot(t);
-  assert.throws(() => loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' }), new RegExp(MULTI_CLUSTER_ERROR));
-  assert.throws(() => loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b,node-c', AGENT_NODE_ID: 'node-b' }), new RegExp(MULTI_CLUSTER_ERROR));
-  const single = loadServerConfig(root, { AGENT_NODE_ID: 'node-a' });
-  assert.equal(single.multiAgent, true); assert.deepEqual(single.clusterNodes, ['node-a']);
+  const config = loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' });
+  assert.equal(config.multiAgent, true); assert.deepEqual(config.clusterNodes, ['node-a', 'node-b']);
+  await assert.rejects(startCoordinatedServer({ config: { ...config, data: {} }, env: { AGENT_NODE_ID: 'node-a' } }), /AGENT_NODE_KEY/);
+  const key = 'k'.repeat(24), env = { AGENT_NODE_ID: 'node-a', AGENT_NODE_KEY: key, AGENT_NODE_KEY_A_HASH: nodeKeyHash(key), AGENT_NODE_KEY_B_HASH: nodeKeyHash('b'.repeat(24)) };
   let connected = 0;
-  for (const config of [{ root, multiAgent: true, clusterNodes: ['node-a', 'node-b'], data: {} }, { root, clusterNodes: ['node-a', 'node-b'], data: {} }])
-    await assert.rejects(startCoordinatedServer({ config, env: { AGENT_NODE_ID: 'node-a' }, database: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
-  assert.equal(connected, 0);
-  // 单节点协调模式越过门禁，继续走原有的节点身份校验。
-  await assert.rejects(startCoordinatedServer({ config: { root, multiAgent: true, clusterNodes: ['node-a'], data: {} }, env: { AGENT_NODE_ID: 'node-a' }, database: async () => { connected++; } }), /AGENT_NODE_KEY/);
+  await assert.rejects(startCoordinatedServer({ config: { ...config, data: {} }, env, database: async () => { connected++; throw new Error('fixture: stop at database'); } }), /fixture: stop at database/);
+  assert.equal(connected, 1);
   write(root, 'config/runtime/project.json', { agentDefinition: 'agents/studio/agent.json' });
-  assert.deepEqual(loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' }).clusterNodes, ['node-a', 'node-b']);
+  const single = loadServerConfig(root, { AGENT_CLUSTER_NODES: 'node-a,node-b' });
+  assert.equal(single.multiAgent, false); assert.deepEqual(single.clusterNodes, ['node-a', 'node-b']);
 });
 
 test('配置模块只依赖 Node 内置模块与本仓库无依赖模块：配置向导在安装依赖前即可加载', () => {
@@ -216,8 +215,6 @@ test('多 Agent 需要 PostgreSQL：未配置 DATABASE_URL 时在数据连接前
   await assert.rejects(startAgentServer({ config: { ...config, data: { databaseUrl: 'postgres://fixture.invalid/agent' } }, log: () => {},
     dataFactory: async () => { connected++; return { close: async () => {} }; } }), /多 Agent 需要 PostgreSQL 数据层/);
   assert.equal(connected, 1);
-  await assert.rejects(startAgentServer({ config: { ...config, clusterNodes: ['node-a', 'node-b'] }, dataFactory: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
-  assert.equal(connected, 1, '集群门禁在连接数据层之前');
 });
 
 test('agent:check 的 project.json 错误定位包含配置路径或 Agent id', t => {

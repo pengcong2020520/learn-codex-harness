@@ -1,7 +1,7 @@
 import { nodeAuth, authHeaders } from './fixtures/node-auth.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateTarListing, transferPath, publishTree } from '../server/modules/sharding/transfer.mjs';
+import { validateTarListing, transferPath, publishTree, transferKinds, homeKind } from '../server/modules/sharding/transfer.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -125,4 +125,18 @@ test('迁移 HTTP 错误仅日志含子进程摘要，客户端不含 stderr/路
   assert.equal(diagnostic.subprocess.phase, 'extract');
   assert.match(diagnostic.subprocess.stderr, /\/private\/archive/);
   assert.doesNotMatch(logs[0], /SECRET/);
+});
+
+test('多 Agent 家园：每个非默认 Agent 一个 agent:<id> 目录，属主与 home 相同；单 Agent 仍只有 home 与 workspace', () => {
+  assert.deepEqual(transferKinds(), ['home', 'workspace']);
+  assert.deepEqual(transferKinds(['reviewer', 'poster']), ['home', 'workspace', 'agent:reviewer', 'agent:poster']);
+  assert.ok(homeKind('home') && homeKind('agent:reviewer') && !homeKind('workspace') && !homeKind('blob'));
+  const record = { user_id: user, uid, codex_home: `/source/.data/users/${user}/codex` };
+  assert.equal(transferPath('/target', record, 'agent:reviewer'), `/target/.data/users/${user}/agents/reviewer/codex`);
+  for (const kind of ['agent:', 'agent:../x', 'agent:a/b', 'agent:.hidden', 'other']) assert.throws(() => transferPath('/target', record, kind), kind);
+  for (const owner of [0, uid]) for (const group of [1000, uid]) {
+    if (owner === uid) assert.doesNotThrow(() => validateTarListing(entry(owner, group), uid, 'agent:reviewer'));
+    else assert.throws(() => validateTarListing(entry(owner, group), uid, 'agent:reviewer'));
+  }
+  assert.throws(() => validateTarListing(entry(uid, uid, './file', 'lrwxrwxrwx'), uid, 'agent:reviewer'));
 });

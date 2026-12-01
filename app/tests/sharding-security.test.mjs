@@ -43,6 +43,18 @@ test('HTTP migration endpoints reject missing operations before touching disk or
     await handler(req,res);assert.equal(res.status,403,step);
   }
 });
+test('迁移接收只认本节点注册表里的 Agent 家园：其他目录类型在授权与读盘之前 400', async () => {
+  for (const [agentHomes, kind, expected] of [[['reviewer'], 'agent:unknown', 400], [['reviewer'], 'agent:../x', 400], [undefined, 'agent:reviewer', 400], [['reviewer'], 'agent:reviewer', 403]]) {
+    let queries = 0;
+    const app = { runtimes: agentHomes ? { agentHomes } : undefined, data: { pool: { query: async () => { queries++; return { rows: [] }; } } } };
+    const handler = createShardedHandler({}, { app, isReady: () => true }, { ...nodeAuth('node-a') }, {});
+    const req = Object.assign(Readable.from([]), { method: 'PUT', url: `/internal/transfer?user=${user}&operationId=${id}&kind=${encodeURIComponent(kind)}`, headers: authHeaders('node-c') });
+    const res = { writeHead(status) { this.status = status; }, end() {} };
+    await handler(req, res); assert.equal(res.status, expected, kind);
+    // 注册表里有的类型才进入迁移授权（这里操作单不存在，返回 403）。
+    assert.equal(queries > 0, expected === 403, kind);
+  }
+});
 test('knowledge authenticates Authorization and rejects requester and revoked tokens before Hub/disk', async () => {
   let reads=0, checks=0;
   const app={accounts:{authenticate:async token=>{if(token!=='Bearer valid')throw Object.assign(new Error(),{status:401});return {userId:user};}},knowledge:{read:async()=>++reads,search:async()=>{},pages:async()=>{},kb:async()=>{checks++;return {owner_id:user};}},resources:{readById:async()=>{}},permissionHub:{withUser:async(u,fn)=>fn()},gate:{operator:u=>u,run:async(c,fn)=>fn()}};
@@ -160,7 +172,7 @@ test('background knowledge forwards only the cached authenticated end-user token
 test('HTTP drain cannot respond until the media owner poll has stopped',async()=>{
   let entered,release;const started=new Promise(r=>entered=r), stopped=new Promise(r=>release=r);
   const runtime={...nodeAuth('node-a'),owns:()=>true,paused:new Set([user])};
-  const app={media:{waitOwner:async owner=>{assert.equal(owner,user);entered();await stopped;}},usage:{},runtimes:{pool:{entries:new Map()}},data:{scope:{instanceId:'i'},pool:{query:async sql=>({rows:sql.includes('move_operations')?[op]:sql.includes('SELECT paused')?[{paused:true}]:[{busy:true}]})}}};
+  const app={media:{waitOwner:async owner=>{assert.equal(owner,user);entered();await stopped;}},usage:{},runtimes:{pool:{entries:new Map(),entriesOf:()=>[]}},data:{scope:{instanceId:'i'},pool:{query:async sql=>({rows:sql.includes('move_operations')?[op]:sql.includes('SELECT paused')?[{paused:true}]:[{busy:true}]})}}};
   const handler=createShardedHandler({}, {app,isReady:()=>true},runtime,{});
   const req=Object.assign(Readable.from([Buffer.from(JSON.stringify({userId:user,operationId:id}))]),{method:'POST',url:'/internal/drain',headers:authHeaders('node-c')});
   const res={writeHead(status){this.status=status;},end(body){this.body=JSON.parse(body);}};

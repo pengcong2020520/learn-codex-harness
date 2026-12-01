@@ -40,6 +40,7 @@ export class ReplicationStore {
       [userId,route.shardId,route.epoch,sequence,hash,token,capturedAt]);
     });
   }
+  // missingHome 可以是布尔值，也可以按会话判断（多 Agent 时各 Agent 的家园分别缺失）。
   async recover(userId, epoch, { missingHome = false } = {}) {
     // Run on the new primary with runOwner and its fenced pool, before reopening dispatch.
     await transaction(this.pool, async db => {
@@ -47,8 +48,9 @@ export class ReplicationStore {
         [this.instanceId,userId,epoch])).rows;
       for (const row of rows) {
         if (!takeoverAdvanced(row)) continue;
-        if (missingHome || row.replica_missing || replicaSessionMissing(row))
-          await markMissingConversation(db,this.instanceId,userId,row,{ missingHome });
+        const lost = typeof missingHome === 'function' ? missingHome(row) : missingHome;
+        if (lost || row.replica_missing || replicaSessionMissing(row))
+          await markMissingConversation(db,this.instanceId,userId,row,{ missingHome: lost });
         else if (replicaTailMissing(row)) await markMissingTurns(db,this.instanceId,userId,row);
       }
       await businessQuery(db,`UPDATE agent_data.tasks t SET status='unconfirmed',error='原主失联，执行结果待核对，不自动重跑。'

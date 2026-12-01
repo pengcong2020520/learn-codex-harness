@@ -176,12 +176,12 @@ test('topology: 已迁走的旧主节点即使仍在线，也不能成为未配�
   }
 });
 
-function replicationApp(t, control, nodes = all) {
+function replicationApp(t, control, nodes = all, agentHomes = []) {
   const runtime = { nodes, nodeId: 'node-a', paused: new Set(), cache: { shards: {}, slots: {}, revision: '1' },
     coordination: { members: control.coordination.members, isController: () => true, status: async () => ({ members: [] }) } };
   const app = { config: { root: temp(t), generation: {}, sharding: runtime },
     data: { pool: { query: async () => ({ rows: [] }) }, scope: { instanceId: 'test' }, jobs: { patch: async () => ({}) } },
-    runtimes: { pool: { entries: new Map() } }, sessions: { invalidateOwner() {} },
+    runtimes: { pool: { entries: new Map() }, agentHomes }, sessions: { invalidateOwner() {} },
     accounts: { authenticate: async () => ({ role: 'admin' }) }, close: async () => {} };
   runtime.replication = attachReplication(app, runtime, control);
   app.http = createHttpService({ config: app.config, sessions: {}, hub: new EventEmitter(), redact: JSON.stringify, readiness: async () => ({ status: 'ready' }) });
@@ -223,6 +223,22 @@ test('topology: 部分分片缺归属也等待全部成员：不插入新行，�
   assert.deepEqual(f.rows.map(row => row.shard_id), ['0']);
   assert.equal(f.rows[0].node_id, 'node-a'); assert.equal(f.rows[0].epoch, 3);
   assert.match(f.control.reasons.get('waiting'), /缺 node-c$/);
+});
+
+test('topology: 多 Agent 接管按会话所属 Agent 判断家园缺失：新增 Agent 尚未复制的家园不牵连默认 Agent 的会话', async t => {
+  const f = placement(['node-a'], [{ shard_id: '0', node_id: 'node-a', replica: null, epoch: 2, recovering: true }]);
+  const { app, runtime, api } = replicationApp(t, f.control, ['node-a'], ['reviewer']);
+  const user = '33333333-3333-4333-8333-333333333333', record = { user_id: user, uid: 10001, codex_home: path.join(app.config.root, '.data/users', user, 'codex') };
+  fs.mkdirSync(record.codex_home, { recursive: true });
+  app.data.pool.query = async sql => ({ rows: sql.includes('user_runtimes') ? [record] : [] });
+  let missingHome; runtime.paused.add(user);
+  api.store.users = async () => [user];
+  api.store.recover = async (id, epoch, options) => { missingHome = options.missingHome; };
+  f.control.recovered = async () => { f.rows[0].recovering = false; };
+  await api.tick();
+  assert.equal(typeof missingHome, 'function');
+  assert.equal(missingHome({ agent_id: null }), false);
+  assert.equal(missingHome({ agent_id: 'reviewer' }), true);
 });
 
 test('topology: 单节点 tick 完成接管恢复并清暂停，复制 schedule、sync、open 仍关闭', async t => {
