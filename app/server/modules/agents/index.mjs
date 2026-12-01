@@ -10,6 +10,7 @@ export { resourcePath } from "../data/paths.mjs";
 import path from "node:path";
 import { loadRole } from "../role/index.mjs";
 import { validateDefinition } from "./schema.mjs";
+import { roleProblems, skillProblems } from "./ontology.mjs";
 import { defineWorkflows, describe } from "../workflows/index.mjs";
 import { readJson, writeJson } from "../storage/index.mjs";
 import { AppError } from "../../../shared/errors.mjs";
@@ -67,6 +68,15 @@ export class AgentDefinition {
     const definition = validateDefinition(JSON.parse(this.raw));
     this.definition = freeze(definition);
     const { agent, bindings } = definition;
+    const ontology = definition.schemaVersion === "1.3";
+    if (!ontology && ["identity", "exits", "delegates"].some(field => Object.hasOwn(agent, field)))
+      throw new Error("identity、exits、delegates 需要 schemaVersion 1.3。");
+    if (agent.delegates?.includes(agent.id)) throw new Error("delegates 不能包含 Agent 自己的 id。");
+    Object.defineProperties(this, {
+      identity: { value: agent.identity || null, enumerable: true },
+      exits: { value: freeze({ chat: agent.exits?.chat !== false, post: agent.exits?.post !== false }), enumerable: true },
+      delegates: { value: freeze([...(agent.delegates || [])]), enumerable: true }
+    });
     validateKnowledgeBindings(bindings.knowledgeBases);
     const mounted = new Set();
     for (const mount of agent.knowledge || []) {
@@ -79,8 +89,12 @@ export class AgentDefinition {
     // 角色与 Skill 是受信配置，不能放在用户和模型可写的工作区里。
     if (inside(this.workspacePath, this.roleFile)) throw new Error("角色文件不能放在工作区里。");
     this.role = loadRole(this.roleFile);
+    if (ontology) {
+      const problems = roleProblems(this.role);
+      if (problems.length) throw new Error(`角色文件未通过本体检查：${problems.join("；")}`);
+    }
     // 1.2 起 Skill 放在 Agent 包里（相对 agent.json），启动时同步到 CODEX_HOME；1.1 及以前仍相对工作区。
-    const packaged = definition.schemaVersion === "1.2";
+    const packaged = ["1.2", "1.3"].includes(definition.schemaVersion);
     this.execution = Object.hasOwn(bindings.executions, agent.executionRef) ? bindings.executions[agent.executionRef] : null;
     if (!this.execution) throw new Error(`缺少执行策略：${agent.executionRef}`);
     this.warnings = []; this.skills = []; this.sources = [];
@@ -128,6 +142,10 @@ export class AgentDefinition {
       if (packaged) trustedFile(skillPath, directory);
       const info = fs.lstatSync(skillPath);
       if (!info.isFile() || info.isSymbolicLink() || info.size > 128 * 1024) throw new Error(`Skill 文件无效：${skill.id}`);
+      if (ontology) {
+        const problems = skillProblems(fs.readFileSync(skillPath, "utf8"));
+        if (problems.length) throw new Error(`Skill ${skill.id} 未通过反空壳检查：${problems.join("；")}`);
+      }
       if (!packaged) {
         this.skills.push({ id: skill.id, scope: skill.scope, path: fs.realpathSync(skillPath), required: skill.required, version: digest(fs.readFileSync(skillPath)) });
         continue;
@@ -135,7 +153,7 @@ export class AgentDefinition {
       const source = path.dirname(fs.realpathSync(skillPath)), files = skillFiles(source);
       this.skills.push({ id: skill.id, scope: skill.scope, path: fs.realpathSync(skillPath), source, files, required: skill.required, version: skillDigest(source, files) });
     }
-    if (agent.workflows && definition.schemaVersion !== "1.2") throw new Error("workflows 需要 schemaVersion 1.2。");
+    if (agent.workflows && !packaged) throw new Error("workflows 需要 schemaVersion 1.2 或 1.3。");
     this.workflows = defineWorkflows(agent, { writable: [this.outputs.directory, ...this.sources.filter(source => source.actions.includes("create")).map(source => source.locator)] });
     this.expected = this.sourceHash();
     // 模型需要知道有哪些 workflow 才能提议；它们的额外授权只在用户确认后的任务里生效。

@@ -110,8 +110,11 @@ npm run agent:new -- my-agent
 
 | 字段 | 写什么、如何使用 |
 | --- | --- |
-| `schemaVersion` | 新包使用 `1.2`，支持包内 Skill 与 Workflow |
+| `schemaVersion` | `1.2` 支持包内 Skill 与 Workflow；`1.3` 是多 Agent 本体格式，增加身份、出口、委派与本体检查 |
 | `agent.id` / `name` / `version` | 标识、可选名称、版本标签；权限兼容性还会核对有效配置的指纹 |
+| `agent.identity` | 1.3 可选的展示身份：`emoji` 与十六进制 `color` |
+| `agent.exits` | 1.3 可选的出口开关：`chat` 为直接对话，`post` 为协作岗位；未写的出口默认开启 |
+| `agent.delegates` | 1.3 可选的委派对象 id 列表，最多 10 个，不能包含自己 |
 | `agent.instructions` | 角色文件，相对 `agent.json`，生成值为 `role.md` |
 | `agent.skills[]` | Skill 的 `id`、是否 `required`；可选 `scope` 当前仅支持 `system` |
 | `agent.tools.allow[]` | 可以调用的已实现工具名；角色文字不能增加工具权限 |
@@ -131,9 +134,13 @@ npm run agent:new -- my-agent
 
 编辑 `agents/my-agent/role.md`，写它为谁做什么、依据哪些资料、输出什么、遇到缺失事实怎样处理。由 `agent.instructions` 加载。角色与 Skill 放在 Agent 包内，不能放到模型可写的工作区。装配原理见 [s05 Agent 装配](../stages/s05-agent-assembly/README.md)。
 
+1.3 的角色文件还需包含正文非空的 `## 立场` 和 `## 规程` 两节。
+
 ### Skill：写任务方法
 
 在 `agents/my-agent/skills/<技能名>/SKILL.md` 中写名称、描述和工作步骤，再同时登记 `agent.skills` 与 `bindings.skills`。启动用户运行环境时同步到该用户的 `CODEX_HOME`；可用 `$task-guide` 显式选择生成的 Skill，也可由 Workflow 指定。支持 `references/` 下的 `.md`、`.txt` 参考资料，不支持把可执行脚本混进 Skill。方法与权限的分工见 [s10 Skill 与 Workflow](../stages/s10-skill-workflow/README.md)。
+
+1.3 的 Skill 还需包含正文非空的 `## 触发条件`、`## 执行步骤`、`## 正反例`、`## 验收清单` 四节；去掉 frontmatter 和 HTML 注释后的正文至少 500 个 Unicode 字符。
 
 ### 工具：声明能力和资料范围
 

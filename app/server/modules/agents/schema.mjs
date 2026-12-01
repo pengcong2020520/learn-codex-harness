@@ -8,6 +8,7 @@ const array = items => ({ type: "array", items, uniqueItems: true });
 const choices = values => ({ type: "string", enum: values });
 const dictionary = value => ({ type: "object", additionalProperties: value });
 const slug = { type: "string", pattern: "^[a-z][a-z0-9-]{0,47}$" };
+const agentId = { type: "string", pattern: "^(?:[a-zA-Z][a-zA-Z0-9_-]{0,63}|[a-z0-9-]{2,32})$" };
 // 参数只允许扁平的字符串字段：足够表达"维护哪个知识库"之类的选择，也便于 CLI 用 key=value 传入。
 const workflowParams = object({
   type: { const: "object" }, additionalProperties: { const: false }, required: array(text),
@@ -26,9 +27,12 @@ const workflow = object({
   steps: { type: "array", items: step, minItems: 2, maxItems: 6 }
 }, ["id"]);
 const schema = object({
-  schemaVersion: { enum: ["1.0", "1.1", "1.2"] },
+  schemaVersion: { enum: ["1.0", "1.1", "1.2", "1.3"] },
   agent: object({
-    id: { type: "string", pattern: "^(?:[a-zA-Z][a-zA-Z0-9_-]{0,63}|[a-z0-9-]{2,32})$" }, name: text, version: text, instructions: text,
+    id: agentId, name: text, version: text, instructions: text,
+    identity: object({ emoji: { type: "string", minLength: 1, maxLength: 8 }, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" } }, []),
+    exits: object({ chat: { type: "boolean" }, post: { type: "boolean" } }, []),
+    delegates: { ...array(agentId), maxItems: 10 },
     description: { type: "string", minLength: 1, maxLength: 200 },
     starters: { type: "array", maxItems: 6, items: { type: "string", minLength: 1, maxLength: 100 } },
     ui: object({ entry: { type: "string", minLength: 1, maxLength: 500, pattern: UI_ENTRY_PATTERN }, title: text }),

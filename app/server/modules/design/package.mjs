@@ -96,7 +96,7 @@ export function checkAgentPackage(directory) {
       if (definition.agent?.ui === undefined && [...entries.keys()].some(file => file.startsWith('agent/ui/'))) add('ui-undeclared', 'agent/agent.json', '包内有 agent/ui/ 前端文件，但未声明 agent.ui，前端不会被 /app/ 提供。', '在 agent.json 声明 agent.ui，并设置 entry 为 ui/index.html。');
       const workspace = path.resolve(directory, 'agent', definition.bindings.workspaceDir);
       for (const binding of Object.values(definition.bindings.skills || {})) {
-        const file = path.resolve(definition.schemaVersion === '1.2' ? path.join(directory, 'agent') : workspace, binding.path);
+        const file = path.resolve(['1.2', '1.3'].includes(definition.schemaVersion) ? path.join(directory, 'agent') : workspace, binding.path);
         if (!file.startsWith(directory + path.sep)) confined = false;
       }
       // 配置中的 workspace 可以指向部署后目录；这里只允许空缺，不探查包外资料。
