@@ -6,8 +6,11 @@ import { signalUserProcess, userEnvironment } from '../codex/launch.mjs';
 export const RUNTIME_LIMIT = Number(process.env.AGENT_RUNTIME_LIMIT || 4);
 // 单个空闲 App Server 实测约 64 MiB；8 个约 512 MiB，2 GB 单节点仍有余量。
 if (!Number.isInteger(RUNTIME_LIMIT) || RUNTIME_LIMIT < 1 || RUNTIME_LIMIT > 8) throw new Error('AGENT_RUNTIME_LIMIT 必须在 1–8 之间。');
-// 协作流程单游标 + 委派最多同时用到两个 Agent，再留一个给对话。
-export const USER_RUNTIME_LIMIT = 3;
+// 默认 3：协作流程单游标 + 委派最多同时用到两个 Agent，再留一个给对话。整机上限更低时取整机上限，
+// 与原来"整机名额先用完"的实际效果相同；显式配置不能超过整机上限。
+export const USER_RUNTIME_LIMIT = process.env.AGENT_USER_RUNTIME_LIMIT ? Number(process.env.AGENT_USER_RUNTIME_LIMIT) : Math.min(3, RUNTIME_LIMIT);
+if (!Number.isInteger(USER_RUNTIME_LIMIT) || USER_RUNTIME_LIMIT < 1 || USER_RUNTIME_LIMIT > RUNTIME_LIMIT)
+  throw new Error(`AGENT_USER_RUNTIME_LIMIT 必须在 1–${RUNTIME_LIMIT} 之间（不超过 AGENT_RUNTIME_LIMIT）。`);
 export const IDLE_MS = 10 * 60 * 1000;
 export const START_TIMEOUT_MS = 30 * 1000;
 export const CLOSE_TIMEOUT_MS = 10 * 1000;

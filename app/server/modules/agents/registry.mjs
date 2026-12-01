@@ -1,16 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { AgentDefinition } from "./index.mjs";
-import { readAgentSelection, selectAgentFile } from "./selection.mjs";
-export { hasMultiAgentSelection } from "./multi-gate.mjs";
+import { readAgentSelection, selectAgentFile, PROJECT_FILE } from "./selection.mjs";
+import { AGENT_HOMES, agentPathPrefix } from "../runtimes/directories.mjs";
+export { hasMultiAgentSelection } from "./selection.mjs";
 
-const defaultConfigFile = "config/runtime/project.json";
+const defaultConfigFile = PROJECT_FILE;
 const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
 // 按路径段比较且不区分大小写：macOS 默认文件系统里 Agents 与 agents 是同一个目录。
 const coversPrivateHome = (workspace, value) => {
   const relative = path.relative(workspace, path.resolve(workspace, value));
   const parts = relative ? relative.split(path.sep) : [];
-  return !parts.length || parts[0].toLowerCase() === "agents" || parts.every(part => part === "..");
+  return !parts.length || parts[0].toLowerCase() === AGENT_HOMES || parts.every(part => part === "..");
 };
 
 function registryEntry(definition) {
@@ -46,7 +47,7 @@ function loadEntry(root, requested, index, defaultId, configFile) {
   }
   try {
     // 默认 Agent 沿用用户工作区原有路径；其他 Agent 的资料与产物都在 agents/<id>/ 下（M2）。
-    const definition = new AgentDefinition(root, file, { pathPrefix: id === defaultId ? null : `agents/${id}` });
+    const definition = new AgentDefinition(root, file, { pathPrefix: id === defaultId ? null : agentPathPrefix(id) });
     return registryEntry(definition);
   } catch (error) { throw new Error(`${agentLabel(root, file, id)} 装载失败：${error.message} 请修正该 Agent 定义。`); }
 }

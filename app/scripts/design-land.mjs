@@ -8,7 +8,7 @@ import { resourcePath } from '../server/modules/data/paths.mjs';
 import { checkAgent } from './agent-check.mjs';
 import { updateSelection } from './selection-env.mjs';
 import { isMain, waitReady } from './quickstart-lib.mjs';
-import { selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
+import { selectDefaultAgentFile, PROJECT_FILE } from '../server/modules/agents/selection.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const json = value => JSON.stringify(value, null, 2) + '\n';
@@ -61,7 +61,7 @@ export async function land(root, requested) {
   const raw = await read('manifest.json'), digest = sha(raw);
   if (prior && prior.digest !== digest) throw Error('已有其他代码包的落地记录，请核对 .land/receipt.json 和设计目录。');
   if (prior?.done) {
-    if (JSON.parse(fs.readFileSync(path.join(root, 'config/runtime/project.json'))).agentDefinition !== prior.selected ||
+    if (JSON.parse(fs.readFileSync(path.join(root, PROJECT_FILE))).agentDefinition !== prior.selected ||
         !fs.existsSync(path.join(root, prior.selected))) throw Error('已有落地记录，但当前产品选择已变化，请核对项目。');
     return prior;
   }
@@ -142,7 +142,7 @@ export async function land(root, requested) {
         return profiles.filter(p => p !== 'studio').join(',');
       }, mode, configAccess);
     }
-    atomicJson(path.join(root, 'config/runtime/project.json'), { agentDefinition: selected });
+    atomicJson(path.join(root, PROJECT_FILE), { agentDefinition: selected });
     const studio = path.join(root, 'agents/studio');
     if (fs.existsSync(studio)) fs.renameSync(studio, path.join(state, 'studio'));
     atomicJson(receipt, { ...record, done: true });

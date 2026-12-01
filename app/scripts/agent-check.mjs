@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
 import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
+import { PROJECT_FILE } from '../server/modules/agents/selection.mjs';
 import { validateDefinition } from '../server/modules/agents/schema.mjs';
 import { roleProblems, skillProblems } from '../server/modules/agents/ontology.mjs';
 import { validateUi } from '../server/modules/agents/ui.mjs';
@@ -129,7 +130,7 @@ export function checkAgent(requested, { root = PROJECT_ROOT, project = true } = 
   return rows;
 }
 
-export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 'config/runtime/project.json' } = {}) {
+export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = PROJECT_FILE } = {}) {
   const rows = [];
   for (const [index, requested] of (Array.isArray(project.agentDefinitions) ? project.agentDefinitions : []).entries()) {
     if (typeof requested !== 'string' || !requested.trim()) continue;
