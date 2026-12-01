@@ -7,7 +7,7 @@ import path from 'node:path';
 import { loadServerConfig, loadEnvironment } from '../config/index.mjs';
 import { revision } from '../deployment/index.mjs';
 import { AgentDefinition } from '../agents/index.mjs';
-import { hasMultiAgentSelection } from '../agents/multi-gate.mjs';
+import { hasMultiAgentSelection, PROJECT_FILE } from '../agents/selection.mjs';
 import { loadAgentRegistry } from '../agents/registry.mjs';
 import { RUNTIME_LIMIT } from '../runtimes/pool.mjs';
 import { startAgentServer } from '../../main.mjs';
@@ -42,7 +42,7 @@ export async function startCoordinatedServer({ config = loadServerConfig(), env 
   // 成员记录里的 Agent 指纹：单 Agent 只算这一个定义；多 Agent 覆盖 project.json 与全部 Agent。
   const agents = multiAgent ? loadAgentRegistry(config.root).list().map(entry => entry.definition) : [new AgentDefinition(config.root, config.agentFile)];
   const agentHash = createHash('sha256');
-  if (multiAgent) agentHash.update(fs.readFileSync(path.join(config.root, 'config/runtime/project.json')));
+  if (multiAgent) agentHash.update(fs.readFileSync(path.join(config.root, PROJECT_FILE)));
   for (const agent of agents) agentHash.update(fs.readFileSync(agent.file)).update(agent.instructions);
   const coordination = new Coordination({ ...adapter, nodeId, address: env.AGENT_NODE_ADDRESS || `http://${nodeId}:${config.port}`,
     revision: revision(config.root), agentHash: agentHash.digest('hex'), capacity: RUNTIME_LIMIT });

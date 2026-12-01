@@ -7,7 +7,7 @@ import { userFileOperation } from './user-files.mjs';
 import { RuntimePool } from './pool.mjs';
 import { RuntimeRouter, assertToolOwner } from './router.mjs';
 import { RuntimeStore } from './store.mjs';
-import { isolationMode, prepareDirectories, prepareAgentDirectories } from './directories.mjs';
+import { isolationMode, prepareDirectories, prepareAgentDirectories, agentHome } from './directories.mjs';
 import { currentIdentity, runOwner } from '../accounts/context.mjs';
 import { prepareRun, finishRun } from '../codex/runtime.mjs';
 import { prepareCodexConfig } from '../codex/config.mjs';
@@ -156,7 +156,7 @@ export function createRuntimes({ config, data, agent, registry = null, tools, cl
           const existing = (await data.pool.query('SELECT * FROM agent_data.user_runtimes WHERE instance_id=$1 AND user_id=$2', [data.scope.instanceId, owner])).rows[0];
           if (!existing && !selected.length) continue;
           // 非默认 Agent 的家园在首次启动时创建并安装 Skill；这里只更新已有的家园。
-          if (agentId != null && agentId !== homeAgent && (!existing || !fs.existsSync(path.join(config.root, '.data/users', owner, 'agents', agentId, 'codex')))) continue;
+          if (agentId != null && agentId !== homeAgent && (!existing || !fs.existsSync(agentHome(config.root, owner, agentId)))) continue;
           const record = existing || await store.ensure(owner);
           if (isolated) await store.migrateLegacy(record, { isolated, workspace: agent.workspacePath });
           const paths = homePaths(record, agentId);

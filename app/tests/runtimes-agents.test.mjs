@@ -121,6 +121,18 @@ test('pool：shouldRestart 收到 Agent；路由只把对应 Agent 的通知标�
   assert.equal(events.length, 1); assert.equal(events[0].runtimeOwner, A);
 });
 
+test('AGENT_USER_RUNTIME_LIMIT 默认 3、整机上限更低时取整机上限；显式值须在 1 到整机上限之间', () => {
+  const load = env => spawnSync(process.execPath, ['--input-type=module', '-e', `import('${new URL('../server/modules/runtimes/pool.mjs', import.meta.url).href}').then(m => process.stdout.write(String(m.USER_RUNTIME_LIMIT)))`],
+    { env: { ...process.env, AGENT_RUNTIME_LIMIT: '', AGENT_USER_RUNTIME_LIMIT: '', ...env }, encoding: 'utf8' });
+  for (const [env, expected] of [[{}, '3'], [{ AGENT_RUNTIME_LIMIT: '2' }, '2'], [{ AGENT_USER_RUNTIME_LIMIT: '5', AGENT_RUNTIME_LIMIT: '8' }, '5'], [{ AGENT_USER_RUNTIME_LIMIT: '1' }, '1']]) {
+    const result = load(env); assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, expected);
+  }
+  for (const value of ['0', '5', '2.5', 'many']) {
+    const result = load({ AGENT_USER_RUNTIME_LIMIT: value });
+    assert.notEqual(result.status, 0, value); assert.match(result.stderr, /AGENT_USER_RUNTIME_LIMIT 必须在 1–4 之间/);
+  }
+});
+
 test('AGENT_RUNTIME_LIMIT 允许 1–8，超出范围启动即报错', () => {
   const load = value => spawnSync(process.execPath, ['--input-type=module', '-e', `import('${new URL('../server/modules/runtimes/pool.mjs', import.meta.url).href}').then(m => process.stdout.write(String(m.RUNTIME_LIMIT)))`],
     { env: { ...process.env, AGENT_RUNTIME_LIMIT: value }, encoding: 'utf8' });
