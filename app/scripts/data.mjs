@@ -17,7 +17,7 @@ import {
 import { Repository } from "../server/modules/data/repository.mjs";
 import { importLegacy } from "../server/modules/data/legacy.mjs";
 import { RedisQueue } from "../server/modules/data/queue.mjs";
-import { selectAgentFile } from "../server/modules/agents/selection.mjs";
+import { selectDefaultAgentFile } from "../server/modules/agents/selection.mjs";
 import { AgentDefinition } from "../server/modules/agents/index.mjs";
 import { Resources } from "../server/modules/data/resources.mjs";
 import { createUserFileTools } from "../server/modules/accounts/workspace.mjs";
@@ -47,7 +47,7 @@ try {
   if (command === "migrate") {
     await migrate(pool);
     const scope = identity(PROJECT_ROOT);
-    const agent = new AgentDefinition(PROJECT_ROOT, selectAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION));
+    const agent = new AgentDefinition(PROJECT_ROOT, selectDefaultAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION));
     await new RuntimeStore(pool, scope.instanceId, PROJECT_ROOT).migrateDirectories({ isolated, workspace: agent.workspacePath });
     console.log("数据库 schema 已就绪；未导入旧数据，未修改 Codex 原生存储。");
   } else {
@@ -75,7 +75,7 @@ try {
     } else {
       const agent = new AgentDefinition(
         PROJECT_ROOT,
-        selectAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION),
+        selectDefaultAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION),
       );
       const ownedFiles = createUserFileTools(PROJECT_ROOT, {
         workspaceDir: agent.workspacePath,

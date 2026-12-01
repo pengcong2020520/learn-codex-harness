@@ -1,0 +1,115 @@
+import fs from "node:fs";
+import path from "node:path";
+import { AgentDefinition } from "./index.mjs";
+import { readAgentSelection, selectAgentFile } from "./selection.mjs";
+import { assertMultiAgentCluster } from "./multi-gate.mjs";
+export { MULTI_CLUSTER_ERROR, MULTI_DISABLED_ERROR, assertMultiAgentCluster, hasMultiAgentSelection } from "./multi-gate.mjs";
+
+const defaultConfigFile = "config/runtime/project.json";
+const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
+// 按路径段比较且不区分大小写：macOS 默认文件系统里 Agents 与 agents 是同一个目录。
+const coversPrivateHome = (workspace, value) => {
+  const relative = path.relative(workspace, path.resolve(workspace, value));
+  const parts = relative ? relative.split(path.sep) : [];
+  return !parts.length || parts[0].toLowerCase() === "agents" || parts.every(part => part === "..");
+};
+
+function registryEntry(definition) {
+  const ontology = definition.definition.schemaVersion === "1.3";
+  return Object.freeze({ id: definition.definition.agent.id, definition,
+    exits: Object.freeze(ontology ? { ...definition.exits } : { chat: true, post: false }),
+    delegates: Object.freeze(ontology ? [...definition.delegates] : []) });
+}
+
+function loadEntry(root, requested, index, defaultId, configFile) {
+  if (typeof requested !== "string" || !requested.trim())
+    throw new Error(`${configFile} 的 agentDefinitions[${index}] 必须是非空的 Agent 文件路径，请修正。`);
+  const file = path.resolve(root, requested);
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch { throw new Error(`${configFile} 的 agentDefinitions[${index}] 指向 ${path.relative(root, file)}，文件不存在或 JSON 无效，请修正路径和内容。`); }
+  const id = raw?.agent?.id;
+  const workspace = path.resolve(path.dirname(file), raw?.bindings?.workspaceDir || "");
+  // 知识库为多个 Agent 共享，不加家园前缀；因此每个绑定都不能覆盖 agents/。
+  for (const [kbId, binding] of Object.entries(raw?.bindings?.knowledgeBases || {})) for (const field of ["sourceRoot", "wikiRoot"]) {
+    const value = binding?.[field];
+    if (typeof value === "string" && coversPrivateHome(workspace, value))
+      throw new Error(`${agentLabel(root, file, id)} 的知识库 ${kbId} 的 ${field}=${value} 覆盖 agents/，请改用不包含 agents/ 的知识库目录。`);
+  }
+  // 默认家园直接包含 agents/；宽泛资料目录会把其他 Agent 的家园暴露给默认 Agent。
+  if (id === defaultId) for (const [field, value] of [
+    ...Object.entries(raw?.bindings?.sources || {}).map(([name, source]) => [`bindings.sources.${name}.root`, source?.root]),
+    ["agent.outputs.directory", raw?.agent?.outputs?.directory],
+  ]) {
+    if (typeof value !== "string") continue;
+    if (coversPrivateHome(workspace, value))
+      throw new Error(`${agentLabel(root, file, id)} 的 ${field}=${value} 覆盖 agents/，请改用不包含 agents/ 的资料或产物目录。`);
+  }
+  try {
+    const definition = new AgentDefinition(root, file);
+    return registryEntry(definition);
+  } catch (error) { throw new Error(`${agentLabel(root, file, id)} 装载失败：${error.message} 请修正该 Agent 定义。`); }
+}
+
+export function loadAgentRegistry(root, { requested, clusterNodes, projectFile } = {}) {
+  const configFile = projectFile ? path.relative(root, path.resolve(root, projectFile)) : defaultConfigFile;
+  // 环境选择仍沿用旧选择器，优先级高于 project.json 的多 Agent 声明。
+  if (requested?.trim()) {
+    const definition = new AgentDefinition(root, selectAgentFile(root, requested));
+    const entry = registryEntry(definition);
+    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry] });
+  }
+  let config;
+  try { config = projectFile ? JSON.parse(fs.readFileSync(path.resolve(root, projectFile), "utf8")) : readAgentSelection(root); }
+  catch { throw new Error(`${configFile} 无法读取或不是有效 JSON，请检查路径、权限和 JSON 语法。`); }
+  if (!config || typeof config !== "object" || Array.isArray(config))
+    throw new Error(`${configFile} 必须是配置对象，请声明 agentDefinition 或 agentDefinitions。`);
+  if (!Object.hasOwn(config, "agentDefinitions")) {
+    const definition = new AgentDefinition(root, selectAgentFile(root));
+    const entry = registryEntry(definition);
+    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry] });
+  }
+  const unknown = Object.keys(config).filter(key => !["agentDefinitions", "defaultAgent"].includes(key));
+  if (unknown.length) throw new Error(`${configFile} 的多 Agent 配置含未知或冲突字段 ${unknown.join("、")}，请只保留 agentDefinitions 和 defaultAgent。`);
+  if (!Array.isArray(config.agentDefinitions) || config.agentDefinitions.length < 1 || config.agentDefinitions.length > 8)
+    throw new Error(`${configFile} 的 agentDefinitions 必须包含 1–8 个 Agent 文件路径，请修正列表。`);
+  if (typeof config.defaultAgent !== "string" || !config.defaultAgent.trim())
+    throw new Error(`${configFile} 缺少有效的 defaultAgent，请填写列表中一个 Agent 的 id。`);
+  const entries = config.agentDefinitions.map((file, index) => loadEntry(root, file, index, config.defaultAgent, configFile));
+  const byId = new Map();
+  for (const entry of entries) {
+    if (byId.has(entry.id)) throw new Error(`${configFile} 中 Agent ${entry.id} 的 id 重复，请为每个 Agent 使用不同 id。`);
+    byId.set(entry.id, entry);
+  }
+  const selected = byId.get(config.defaultAgent);
+  if (!selected) throw new Error(`${configFile} 的 defaultAgent ${config.defaultAgent} 不在 agentDefinitions 中，请填写已列出的 Agent id。`);
+  for (const entry of entries) for (const target of entry.delegates) {
+    const destination = byId.get(target);
+    if (!destination) throw new Error(`${configFile} 中 Agent ${entry.id} 委派目标 ${target} 不存在，请把目标加入 agentDefinitions 或移除委派。`);
+    if (!destination.exits.post) throw new Error(`${configFile} 中 Agent ${entry.id} 委派目标 ${target} 的有效 exits.post=false，请启用目标的 post 出口或移除委派。`);
+  }
+  let workspace;
+  for (const entry of entries) {
+    let physical;
+    // 静态校验不创建目录；目录由服务启动时的 resolveWorkspace 准备。
+    try {
+      physical = fs.existsSync(entry.definition.workspacePath)
+        ? fs.realpathSync(entry.definition.workspacePath) : path.resolve(entry.definition.workspacePath);
+    }
+    catch { throw new Error(`${agentLabel(root, entry.definition.file, entry.id)} 的 bindings.workspaceDir 不可读取，请修正路径与权限。`); }
+    try { if (fs.existsSync(physical) && !fs.statSync(physical).isDirectory()) throw new Error(); }
+    catch { throw new Error(`${agentLabel(root, entry.definition.file, entry.id)} 的 bindings.workspaceDir 不是可用目录，请修正路径与权限。`); }
+    if (workspace && workspace !== physical) throw new Error(`${configFile} 中 Agent ${entry.id} 的 bindings.workspaceDir 与其他 Agent 不在同一物理工作区根，请统一工作区。`);
+    workspace = physical;
+  }
+  const knowledge = new Map();
+  for (const entry of entries) for (const [kbId, binding] of Object.entries(entry.definition.definition.bindings.knowledgeBases || {})) {
+    const prior = knowledge.get(kbId);
+    if (prior && (prior.binding.sourceRoot !== binding.sourceRoot || prior.binding.wikiRoot !== binding.wikiRoot))
+      throw new Error(`${configFile} 中 Agent ${entry.id} 与 Agent ${prior.id} 对知识库 ${kbId} 的 sourceRoot/wikiRoot 绑定不同，请统一绑定或使用不同 kbId。`);
+    if (!prior) knowledge.set(kbId, { id: entry.id, binding });
+  }
+  const registry = Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries] });
+  assertMultiAgentCluster(registry.isMulti, { clusterNodes });
+  return registry;
+}

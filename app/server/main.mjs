@@ -22,7 +22,7 @@ import { MessageService } from "./modules/messages/index.mjs";
 import { createHttpService } from "./modules/http/index.mjs";
 import { ToolManager } from "./modules/tools/index.mjs";
 import { RunMaintenance } from "./modules/maintenance/index.mjs";
-import { AgentDefinition } from "./modules/agents/index.mjs";
+import { loadAgentRegistry, assertMultiAgentCluster, MULTI_DISABLED_ERROR } from "./modules/agents/registry.mjs";
 import { ExecutionBoundary } from "./modules/agents/boundary.mjs";
 import { createFileTools } from "./modules/data/files.mjs";
 import { createUserFileTools } from "./modules/accounts/workspace.mjs";
@@ -40,6 +40,10 @@ import { openData } from "./modules/data/index.mjs";
 // 主流程只组装模块：配置 → 独占锁 → 数据服务 → Codex → 业务模块 → HTTP → 就绪。
 export async function startAgentServer({ config = loadServerConfig(), cli, log = console.log, dataFactory = openData, validationOnly = false, generation, externalHttp = false } = {}) {
   if (generation) config = { ...config, generation };
+  // 单 Agent 沿用已选定的定义文件；多 Agent 从 project.json 装载并完整校验整个注册表。
+  const agentRegistry = loadAgentRegistry(config.root, { requested: config.multiAgent ? undefined : config.agentFile, clusterNodes: config.clusterNodes });
+  assertMultiAgentCluster(agentRegistry.isMulti, { clusterNodes: config.clusterNodes });
+  if (agentRegistry.isMulti) throw new Error(MULTI_DISABLED_ERROR);
   const lifecycle = createLifecycle();
   const redact = createLogRedactor(config.launch.env.CODEX_API_KEY, [config.data?.databaseUrl, config.data?.redisUrl, config.rag?.apiKey, config.previewSecret]);
   const safeLog = value => log(redact(value));
@@ -66,7 +70,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     for (const warning of config.launch.warnings || []) safeLog(warning);
 
     // 2. 准备运行目录，由自己的服务自动启动本机 Codex。
-    let agent = new AgentDefinition(config.root, config.agentFile);
+    let agent = agentRegistry.defaultAgent;
     agent.repository = data.repository;
     const runtime = await prepareRun(config.launch, config.root, { workspaceDir: agent.workspacePath, instructions: agent.instructions });
     lifecycle.defer(() => finishRun(runtime.runDir));

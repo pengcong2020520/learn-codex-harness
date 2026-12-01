@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { prepareKnowledgeDirectories } from '../server/modules/knowledge/directories.mjs';
 import { identity } from '../server/modules/data/database.mjs';
 import { userWorkspace } from '../server/modules/accounts/workspace.mjs';
-import { selectAgentFile } from '../server/modules/agents/selection.mjs';
+import { selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +19,7 @@ function directory(target) {
 }
 try {
   if (command === 'init') {
-    const env = loadEnvironment(root), file = selectAgentFile(root, env.AGENT_DEFINITION);
+    const env = loadEnvironment(root), file = selectDefaultAgentFile(root, env.AGENT_DEFINITION);
     const definition = validateDefinition(JSON.parse(fs.readFileSync(file)));
     const sharedWorkspace = path.resolve(path.dirname(file), definition.bindings.workspaceDir);
     directory(sharedWorkspace);

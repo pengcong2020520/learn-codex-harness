@@ -9,7 +9,7 @@ import { initializeAccounts, addUser, changeUser, enabledCount, assertUninitiali
 import { createPrompts } from '../shared/prompts.mjs';
 import { PROJECT_ROOT } from '../shared/paths.mjs';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
-import { selectAgentFile } from '../server/modules/agents/selection.mjs';
+import { selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { acquireServerLock } from '../server/modules/storage/index.mjs';
 
 export async function accountStatus(store) {
@@ -49,7 +49,7 @@ export async function runAccounts(argv = process.argv.slice(2), { root = PROJECT
       const username = command === 'init' ? await prompts.ask('用户名：') : args[0];
       const password = await prompts.ask('密码：', { secret: true });
       if (command === 'init') {
-        const agent = new AgentDefinition(root, selectAgentFile(root, env.AGENT_DEFINITION));
+        const agent = new AgentDefinition(root, selectDefaultAgentFile(root, env.AGENT_DEFINITION));
         const user = await initializeAccounts(store, { ownerId: legacy.ownerId, username, password, workspace: agent.workspacePath });
         prepareDirectories(root, await new RuntimeStore(pool, legacy.instanceId, root).ensure(user.id), { isolated, workspace: agent.workspacePath });
         output.log('首个 admin 已初始化；旧 owner 与数据归属保留，资料目录已迁移。');

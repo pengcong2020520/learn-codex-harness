@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { loadServerConfig, loadEnvironment } from '../config/index.mjs';
 import { revision } from '../deployment/index.mjs';
 import { AgentDefinition } from '../agents/index.mjs';
+import { hasMultiAgentSelection, assertMultiAgentCluster } from '../agents/multi-gate.mjs';
 import { RUNTIME_LIMIT } from '../runtimes/pool.mjs';
 import { startAgentServer } from '../../main.mjs';
 import { connectEtcd } from './etcd.mjs';
@@ -24,6 +25,8 @@ export { createShardedHandler as nodeHandler } from '../sharding/http.mjs';
 
 export async function startCoordinatedServer({ config = loadServerConfig(), env = loadEnvironment(config.root), connect = connectEtcd, database = openDatabase,
   start = options => startAgentServer(options), log = console.log } = {}) {
+  // 调用方可能注入配置；按 project.json 再判断一次，多节点时在连接数据库与 etcd 之前拒绝。
+  assertMultiAgentCluster(config.multiAgent ?? (!env.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(config.root)), { clusterNodes: config.clusterNodes });
   const nodeId = env.AGENT_NODE_ID;
   const nodes = config.clusterNodes;
   if (!nodes?.includes(nodeId)) throw new Error('AGENT_NODE_ID 必须属于 AGENT_CLUSTER_NODES 配置。');

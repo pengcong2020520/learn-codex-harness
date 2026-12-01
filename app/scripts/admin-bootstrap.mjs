@@ -4,7 +4,7 @@ import { AccountStore } from '../server/modules/accounts/store.mjs';
 import { initializeAccountsWithHash } from '../server/modules/accounts/admin.mjs';
 import { decodeBootstrap } from '../server/modules/accounts/bootstrap.mjs';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
-import { selectAgentFile } from '../server/modules/agents/selection.mjs';
+import { selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { PROJECT_ROOT, isMain } from './quickstart-lib.mjs';
 
 export async function bootstrapAdmin(store, encoded, { ownerId, workspace, log = console.log }) {
@@ -24,7 +24,7 @@ export async function runBootstrap({ root = PROJECT_ROOT, env = loadEnvironment(
     pool = await connect(url.href, { maintenance: true });
     await verifySchema(pool);
     const legacy = identity(root, { create: false });
-    const agent = new AgentDefinition(root, selectAgentFile(root, env.AGENT_DEFINITION));
+    const agent = new AgentDefinition(root, selectDefaultAgentFile(root, env.AGENT_DEFINITION));
     await bootstrapAdmin(new AccountStore(pool, legacy.instanceId), env.AGENT_ADMIN_BOOTSTRAP, { ownerId: legacy.ownerId, workspace: agent.workspacePath, log });
     return 0;
   } catch { error('AGENT_ADMIN_BOOTSTRAP 引导失败，请核对格式、数据库与文件权限；内容未显示。'); return 1; }
