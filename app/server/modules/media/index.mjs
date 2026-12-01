@@ -165,7 +165,8 @@ export class MediaService {
         // Register before asynchronous admission, so drain also waits for an in-flight PG check.
         const pending = (async () => {
           if (this.sharding && !await this.sharding.canDispatch(job.ownerId)) return;
-          await (job.ownerId ? runOwner(job.ownerId, () => this.withOwner ? this.withOwner(job.ownerId, () => this.poll(job)) : this.poll(job)) : this.poll(job));
+          // 多 Agent：在创建任务的那个 Agent 的运行环境里收尾（withOwner 的第三个参数）。
+          await (job.ownerId ? runOwner(job.ownerId, () => this.withOwner ? this.withOwner(job.ownerId, () => this.poll(job), job.agentId) : this.poll(job)) : this.poll(job));
         })();
         this.pollingOwners.set(job.ownerId, pending);
         try { await pending; } finally { this.pollingOwners.delete(job.ownerId); }

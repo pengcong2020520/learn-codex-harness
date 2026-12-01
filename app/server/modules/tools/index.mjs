@@ -12,17 +12,29 @@ export { runWebCommand } from "./web-tools.mjs";
 const MCP_NAME = "project_tools";
 
 // 刷新会影响多个 Thread；全项目共用一个更新边界，不在任务中途换工具。
+// 多 Agent（agents 多于一个）时每个 Agent 一份按白名单构建的注册表；registry 始终是默认 Agent 的。
 export class ToolManager {
-  constructor({ config, runtime, log, redact, files, agent, gate, knowledge, tasks, skills, media, boundary = new ExecutionBoundary() }) {
-    Object.assign(this, { config, runtime, log, redact, files, agent, gate, knowledge, tasks, skills, media, boundary });
+  constructor({ config, runtime, log, redact, files, agent, agents = agent ? [agent] : [], gate, knowledge, tasks, skills, media, boundary = new ExecutionBoundary() }) {
+    Object.assign(this, { config, runtime, log, redact, files, agent, agents, gate, knowledge, tasks, skills, media, boundary });
     this.configFile = codexPaths(config.root).configFile;
     this.token = randomBytes(32).toString("hex");
     this.status = "loading"; this.error = null;
     Object.assign(boundary, { pending: () => Boolean(this.pending), unavailable: () => this.closed || this.broken,
       refresh: async () => { try { this.scan(); } catch (error) { this.pending = null; this.report(error); } }, apply: () => this.apply() });
   }
+  get multi() { return this.agents?.length > 1; }
+  idOf(agent) { return agent.definition.agent.id; }
+  agentOf(agentId) { return (agentId != null && this.agents.find(agent => this.idOf(agent) === agentId)) || this.agent; }
+  registryFor(agentId) { return (agentId != null && this.registries?.get(agentId)) || this.registry; }
+  // 当前租约的 Agent；租约之外（广播、轮询）用默认 Agent。
+  currentId() { return this.multi ? this.rpc?.currentAgentId?.() ?? null : null; }
   async open() {
-    this.registry = await this.build(readToolSources(this.config.root));
+    const source = readToolSources(this.config.root);
+    this.registry = await this.build(source);
+    if (this.multi) {
+      this.registries = new Map([[this.idOf(this.agent), this.registry]]);
+      for (const agent of this.agents) if (agent !== this.agent) this.registries.set(this.idOf(agent), await this.build(source, agent));
+    }
     if (!this.gate) {
       this.server = await createMcpToolServer({ token: this.token, redact: this.redact });
       this.server.registries.set(this.registry.version, this.registry);
@@ -32,10 +44,13 @@ export class ToolManager {
     return this;
   }
   configuration() { return this.gate ? {} : { [MCP_NAME]: this.connection(this.registry) }; }
-  dynamicTools() { return this.gate ? this.registry.specs.filter(spec => { try { this.gate.permissionHub?.checkTool(spec.name, this.agent); return true; } catch { return false; } }).map(({ name, description, inputSchema }) => ({ type: 'function', name, description, inputSchema })) : undefined; }
-  async build(source) {
+  dynamicTools() {
+    const id = this.multi ? this.currentId() : null, agent = this.multi ? this.agentOf(id) : this.agent;
+    return this.gate ? (this.multi ? this.registryFor(id) : this.registry).specs.filter(spec => { try { this.gate.permissionHub?.checkTool(spec.name, agent); return true; } catch { return false; } }).map(({ name, description, inputSchema }) => ({ type: 'function', name, description, inputSchema })) : undefined;
+  }
+  async build(source, agent = this.agent) {
     const snapshotDir = fs.mkdtempSync(path.join(this.runtime.runDir, "tools-"));
-    return createToolService(this.config.root, { source, snapshotDir, files: this.files, agent: this.agent, gate: this.gate, knowledge: this.knowledge, tasks: this.tasks, skills: this.skills, media: this.media,
+    return createToolService(this.config.root, { source, snapshotDir, files: this.files, agent, gate: this.gate, knowledge: this.knowledge, tasks: this.tasks, skills: this.skills, media: this.media,
       workspaceDir: this.runtime.workspaceDir, nodeEnv: this.config.launch.env.NODE_ENV || "development" });
   }
   connection(registry) {
@@ -54,11 +69,12 @@ export class ToolManager {
   }
   snapshot() {
     let specs = [];
-    try { specs = this.registry?.specs || [];
-      if (this.gate?.permissionHub?.context.getStore()) specs = specs.filter(spec => { try { this.gate.permissionHub.checkTool(spec.name, this.agent); return true; } catch { return false; } }); } catch { /* 配置撤销后不展示旧能力；report 仍须可用。 */ }
-    return { status: this.status, version: this.registry?.version, pending: Boolean(this.pending), error: this.error,
+    const id = this.multi ? this.currentId() : null, agent = this.multi ? this.agentOf(id) : this.agent, registry = this.multi ? this.registryFor(id) : this.registry;
+    try { specs = registry?.specs || [];
+      if (this.gate?.permissionHub?.context.getStore()) specs = specs.filter(spec => { try { this.gate.permissionHub.checkTool(spec.name, agent); return true; } catch { return false; } }); } catch { /* 配置撤销后不展示旧能力；report 仍须可用。 */ }
+    return { status: this.status, version: registry?.version, pending: Boolean(this.pending), error: this.error,
       tools: specs.map(tool => ({ name: tool.name, label: tool.title })),
-      groups: (this.registry?.groups || []).map(group => ({ ...group, tools: group.tools.filter(name => specs.some(tool => tool.name === name)) })).filter(group => group.tools.length) };
+      groups: (registry?.groups || []).map(group => ({ ...group, tools: group.tools.filter(name => specs.some(tool => tool.name === name)) })).filter(group => group.tools.length) };
   }
   publish() {
     const value = this.snapshot(), serialized = JSON.stringify(value);
@@ -76,7 +92,8 @@ export class ToolManager {
     this.error = message; this.status = this.broken ? "unavailable" : "degraded"; this.publish();
   }
   scan() {
-    this.agent?.assertCurrent();
+    // 多 Agent 时某个 Agent 作废只停它自己的会话，工具目录照常为其他 Agent 刷新。
+    if (!this.multi) this.agent?.assertCurrent();
     const source = readToolSources(this.config.root);
     if (source.version === this.registry.version) {
       this.pending = null; this.rejected = null;
@@ -130,17 +147,29 @@ export class ToolManager {
     if (!source) return;
     this.status = "loading"; this.publish();
     let candidate, changed = false;
+    const candidates = new Map();
     try {
-      candidate = await this.build(source);
+      if (this.multi) {
+        // 作废的 Agent 保留旧注册表（它的调用会因作废被拒），不拖累其他 Agent。
+        for (const agent of this.agents) {
+          try { agent.assertCurrent(); } catch { continue; }
+          candidates.set(this.idOf(agent), await this.build(source, agent));
+        }
+        candidate = candidates.get(this.idOf(this.agent)) || [...candidates.values()][0];
+        if (!candidate) throw new Error("所有 Agent 都已作废，请受控重启服务。");
+      } else candidate = await this.build(source);
       this.server?.registries.set(candidate.version, candidate);
       changed = true;
       await this.configure(candidate);
       await this.verify(candidate);
-      await this.agent?.activate(candidate.compatibilityVersion);
+      if (this.multi) for (const [id, registry] of candidates) await this.agentOf(id).activate(registry.compatibilityVersion);
+      else await this.agent?.activate(candidate.compatibilityVersion);
       if (this.rpc.pool) for (const entry of this.rpc.pool.entries.values()) {
-        if (entry.state === 'ready') await entry.value.agent.activate(candidate.compatibilityVersion);
+        const registry = this.multi ? candidates.get(entry.agentId) : candidate;
+        if (entry.state === 'ready' && registry) await entry.value.agent.activate(registry.compatibilityVersion);
       }
-      this.registry = candidate;
+      if (this.multi) this.registries = new Map([...this.registries, ...candidates]);
+      this.registry = this.multi ? this.registries.get(this.idOf(this.agent)) : candidate;
       this.pending = null; this.rejected = null; this.error = null; this.status = "ready";
       this.server?.registries.delete(previous.version);
       this.log(`工具目录已更新：${candidate.specs.map(tool => tool.name).join("、")}；后续轮次使用新版本。`);

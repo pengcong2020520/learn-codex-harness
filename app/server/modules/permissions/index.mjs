@@ -110,6 +110,8 @@ export class PermissionGate {
         if (covers(binding.sourceRoot, locator)) { if (!['read','list'].includes(action)) denied(); this.mount(kbId, 'read');
           // A dynamic knowledge mount grants its source tree read-only even if a static dataBinding is narrower.
           if (this.permissionHub?.resource('knowledge', kbId)?.user_created) return;
+          // 多 Agent 的非默认 Agent：资料源都在 agents/<id>/ 下，共享知识库不加前缀；挂载并有 read 即可读原文。
+          if (this.agent.pathPrefix) return;
         }
       }
       if (action === 'create' && context.kind === 'task' && context.writes && !context.writes.some(root => covers(root, locator))) denied();

@@ -17,9 +17,11 @@ const safeId = (id) => {
 
 // One access boundary for path reads, ID reads, lineage and future search consumers.
 export class Resources extends Repository {
-  constructor(pool, scope, { files, sources, outputs, blobDir, gate }) {
+  constructor(pool, scope, { files, sources, outputs, policy, blobDir, gate }) {
     super(pool, scope);
     Object.assign(this, { files, sources, outputs, blobDir, gate });
+    // 多 Agent：资料范围随调用时的 Agent 变化（非默认 Agent 带 agents/<id>/ 前缀），每次按 policy 读取。
+    if (policy) Object.defineProperties(this, { sources: { get: () => policy.sources }, outputs: { get: () => policy.outputs } });
     fs.mkdirSync(blobDir, { recursive: true, mode: 0o700 });
     if (fs.lstatSync(blobDir).isSymbolicLink())
       throw new Error("正文存储目录不能是链接。");

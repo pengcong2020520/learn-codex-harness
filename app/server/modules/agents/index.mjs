@@ -59,7 +59,8 @@ function trustedFile(file, root) {
 
 // 只装配定义、策略与版本；不持有 RPC、HTTP、消息队列或模型循环。
 export class AgentDefinition {
-  constructor(root, file = selectAgentFile(root)) {
+  // pathPrefix 只给多 Agent 的非默认 Agent：资料源、产物与工作流写入范围都放在用户工作区的 agents/<id>/ 下。
+  constructor(root, file = selectAgentFile(root), { pathPrefix = null } = {}) {
     this.root = root; this.file = path.resolve(file);
     this.revocation = new AbortController();
     const directory = path.dirname(this.file);
@@ -97,6 +98,8 @@ export class AgentDefinition {
     const packaged = ["1.2", "1.3"].includes(definition.schemaVersion);
     this.execution = Object.hasOwn(bindings.executions, agent.executionRef) ? bindings.executions[agent.executionRef] : null;
     if (!this.execution) throw new Error(`缺少执行策略：${agent.executionRef}`);
+    this.pathPrefix = pathPrefix;
+    const scoped = value => pathPrefix ? `${pathPrefix}/${resourcePath(value)}` : resourcePath(value);
     this.warnings = []; this.skills = []; this.sources = [];
     for (const binding of agent.dataBindings) {
       const source = Object.hasOwn(bindings.sources, binding.sourceRef) ? bindings.sources[binding.sourceRef] : null;
@@ -104,16 +107,16 @@ export class AgentDefinition {
         if (binding.required) throw new Error(`缺少必需资料源：${binding.sourceRef}`);
         this.warnings.push(`可选资料源不可用：${binding.sourceRef}`); continue;
       }
-      const locator = resourcePath(source.root);
+      const locator = scoped(source.root);
       if (!binding.methods.includes("files") || !binding.actions.length) throw new Error(`资料源缺少可执行的文件方法或动作：${binding.sourceRef}`);
       if (source.readOnly && binding.actions.includes("create")) throw new Error("只读资料源不能声明 create 权限。");
       this.sources.push({ id: binding.sourceRef, locator, actions: binding.actions, revision: source.revision || "content-sha256", readOnly: source.readOnly === true });
     }
     if (new Set(this.sources.map(source => source.id)).size !== this.sources.length) throw new Error("资料源不能重复绑定。");
-    this.outputs = agent.outputs;
+    this.outputs = pathPrefix ? freeze({ ...agent.outputs, directory: scoped(agent.outputs.directory) }) : agent.outputs;
     resourcePath(this.outputs.directory);
     if (!this.outputs.formats.length) throw new Error("产物必须声明格式。");
-    const readOnlyRoots = Object.values(bindings.sources).filter(s => s.readOnly).map(s => resourcePath(s.root));
+    const readOnlyRoots = Object.values(bindings.sources).filter(s => s.readOnly).map(s => scoped(s.root));
     for (const target of [this.outputs.directory, ...this.sources.filter(s => s.actions.includes("create")).map(s => s.locator)]) {
       if (readOnlyRoots.some(root => covers(root, target) || covers(target, root))) throw new Error("写入范围不能与只读资料源重叠。");
     }
@@ -154,7 +157,8 @@ export class AgentDefinition {
       this.skills.push({ id: skill.id, scope: skill.scope, path: fs.realpathSync(skillPath), source, files, required: skill.required, version: skillDigest(source, files) });
     }
     if (agent.workflows && !packaged) throw new Error("workflows 需要 schemaVersion 1.2 或 1.3。");
-    this.workflows = defineWorkflows(agent, { writable: [this.outputs.directory, ...this.sources.filter(source => source.actions.includes("create")).map(source => source.locator)] });
+    this.workflows = defineWorkflows(agent, { writable: [this.outputs.directory, ...this.sources.filter(source => source.actions.includes("create")).map(source => source.locator)],
+      ...(pathPrefix ? { scope: target => `${pathPrefix}/${target}` } : {}) });
     this.expected = this.sourceHash();
     // 模型需要知道有哪些 workflow 才能提议；它们的额外授权只在用户确认后的任务里生效。
     const workflows = this.workflows.list().filter(item => item.id !== "chat")
@@ -221,7 +225,8 @@ export class AgentDefinition {
   get bindingsFile() { return path.join(this.root, ".data/thread-agents.json"); }
   bind(threadId) {
     if (!this.descriptor) throw new Error("Agent 尚未完成能力核验。");
-    if (this.repository) return this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir);
+    if (this.repository) return this.routeId == null ? this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir)
+      : this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir, "", this.routeId);
     const bindings = readJson(this.bindingsFile, {});
     if (Object.hasOwn(bindings, threadId) && bindings[threadId] !== this.descriptor.hash) this.assertCompatible(threadId);
     bindings[threadId] = this.descriptor.hash; writeJson(this.bindingsFile, bindings);

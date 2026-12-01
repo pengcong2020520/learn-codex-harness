@@ -3,7 +3,7 @@ import path from "node:path";
 import { AgentDefinition } from "./index.mjs";
 import { readAgentSelection, selectAgentFile } from "./selection.mjs";
 import { assertMultiAgentCluster } from "./multi-gate.mjs";
-export { MULTI_CLUSTER_ERROR, MULTI_DISABLED_ERROR, assertMultiAgentCluster, hasMultiAgentSelection } from "./multi-gate.mjs";
+export { MULTI_CLUSTER_ERROR, assertMultiAgentCluster, hasMultiAgentSelection } from "./multi-gate.mjs";
 
 const defaultConfigFile = "config/runtime/project.json";
 const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
@@ -46,9 +46,17 @@ function loadEntry(root, requested, index, defaultId, configFile) {
       throw new Error(`${agentLabel(root, file, id)} 的 ${field}=${value} 覆盖 agents/，请改用不包含 agents/ 的资料或产物目录。`);
   }
   try {
-    const definition = new AgentDefinition(root, file);
+    // 默认 Agent 沿用用户工作区原有路径；其他 Agent 的资料与产物都在 agents/<id>/ 下（M2）。
+    const definition = new AgentDefinition(root, file, { pathPrefix: id === defaultId ? null : `agents/${id}` });
     return registryEntry(definition);
   } catch (error) { throw new Error(`${agentLabel(root, file, id)} 装载失败：${error.message} 请修正该 Agent 定义。`); }
+}
+
+// 知识库后台任务（如 RAG 索引）在挂载了该库的 Agent 的运行环境里执行，默认 Agent 优先。
+export function knowledgeAgent(registry, kbId) {
+  const mounts = definition => (definition.definition.agent.knowledge || []).some(mount => mount.kbId === kbId);
+  const found = mounts(registry.defaultAgent) ? registry.defaultAgent : registry.list().map(entry => entry.definition).find(mounts);
+  return (found || registry.defaultAgent).definition.agent.id;
 }
 
 export function loadAgentRegistry(root, { requested, clusterNodes, projectFile } = {}) {
@@ -83,6 +91,8 @@ export function loadAgentRegistry(root, { requested, clusterNodes, projectFile }
   }
   const selected = byId.get(config.defaultAgent);
   if (!selected) throw new Error(`${configFile} 的 defaultAgent ${config.defaultAgent} 不在 agentDefinitions 中，请填写已列出的 Agent id。`);
+  // 默认 Agent 是不点名请求的去处，必须能直接对话；只开放岗位出口的 Agent 不能做默认。
+  if (!selected.exits.chat) throw new Error(`${configFile} 的 defaultAgent ${config.defaultAgent} 关闭了对话出口（exits.chat=false），请选一个开放对话的 Agent 作为默认。`);
   for (const entry of entries) for (const target of entry.delegates) {
     const destination = byId.get(target);
     if (!destination) throw new Error(`${configFile} 中 Agent ${entry.id} 委派目标 ${target} 不存在，请把目标加入 agentDefinitions 或移除委派。`);

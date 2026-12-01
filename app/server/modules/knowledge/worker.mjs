@@ -65,7 +65,7 @@ export class KnowledgeWorker {
       const owner = (await this.query('SELECT owner_id FROM agent_data.knowledge_bases WHERE instance_id=$1 AND id=$3 AND $2::uuid IS NOT NULL', [job.kb_id])).rows[0];
       if (!owner) throw new Error('知识库不存在。');
       const build = () => s.gate.run(s.gate.operator(owner.owner_id), () => s.rag.build(s, job.kb_id), this.controller.signal);
-      const runtime = () => s.withOwner ? s.withOwner(owner.owner_id, build) : build();
+      const runtime = () => s.withOwner ? s.withOwner(owner.owner_id, build, job.kb_id) : build();
       if (s.gate.permissionHub) await s.gate.permissionHub.withUser(owner.owner_id, runtime); else await runtime();
       await this.query(`UPDATE agent_data.knowledge_jobs SET state='completed' WHERE instance_id=$1 AND id=$3 AND $2::uuid IS NOT NULL`, [id]);
     } catch (error) {

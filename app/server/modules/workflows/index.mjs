@@ -25,7 +25,8 @@ const covers = (root, value) => value === root || value.startsWith(root + "/");
 const freeze = value => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
 
 // writable：Agent 基础权限里可以新建文件的位置（可创建的资料源与产物目录）；步骤的 writes 只能在其中收窄。
-export function defineWorkflows(agent, { writable = [] } = {}) {
+// scope：多 Agent 的非默认 Agent 把步骤写入范围换算到 agents/<id>/ 下，与 writable 同一坐标。
+export function defineWorkflows(agent, { writable = [], scope = target => target } = {}) {
   const updatable = new Set((agent.knowledge || []).filter(mount => mount.actions.includes("update")).map(mount => mount.kbId));
   // 没有声明 workflows 的旧定义：挂载了可更新的知识库就隐式启用知识维护，与升级前的行为一致。
   const entries = agent.workflows ?? (updatable.size ? [{ id: "knowledge-maintain" }] : []);
@@ -46,7 +47,7 @@ export function defineWorkflows(agent, { writable = [] } = {}) {
       if (workflow.steps.at(-1).confirm) throw new Error(`Workflow ${entry.id} 的最后一步不需要确认。`);
       for (const step of workflow.steps)
         for (const target of step.writes || [])
-          if (!writable.some(root => covers(root, target))) throw new Error(`Workflow ${entry.id} 的步骤 ${step.id} 想写入 ${target}，超出 Agent 可新建文件的范围。`);
+          if (!writable.some(root => covers(root, scope(target)))) throw new Error(`Workflow ${entry.id} 的步骤 ${step.id} 想写入 ${target}，超出 Agent 可新建文件的范围。`);
     }
     for (const grant of workflow.grants || []) {
       if (typeof grant.kbId === "string" && !updatable.has(grant.kbId))
@@ -72,7 +73,7 @@ export function defineWorkflows(agent, { writable = [] } = {}) {
       for (const grant of grants) if (!updatable.has(grant.kbId) && !allowsKnowledge(grant.kbId)) throw new AppError(`Agent 没有更新知识库 ${grant.kbId} 的权限。`, 403, "FORBIDDEN");
       return freeze({ id, ...(workflow.interactive !== undefined ? { interactive: workflow.interactive } : {}),
         ...(workflow.single !== undefined ? { single: workflow.single } : {}), ...(workflow.access ? { access: workflow.access } : {}), label: workflow.label, skill: workflow.skill || null, params: workflow.validate ? { ...params } : null, grants, checks: [...(workflow.checks || [])],
-        steps: workflow.steps ? workflow.steps.map(step => ({ id: step.id, goal: step.goal, writes: step.writes ? [...step.writes] : null, confirm: step.confirm === true, checks: [...(step.checks || [])], model: step.model || null, ...(step.needs ? { needs: { ...step.needs } } : {}), ...(step.effort ? { effort: step.effort } : {}) })) : null });
+        steps: workflow.steps ? workflow.steps.map(step => ({ id: step.id, goal: step.goal, writes: step.writes ? step.writes.map(scope) : null, confirm: step.confirm === true, checks: [...(step.checks || [])], model: step.model || null, ...(step.needs ? { needs: { ...step.needs } } : {}), ...(step.effort ? { effort: step.effort } : {}) })) : null });
     }
   });
 }

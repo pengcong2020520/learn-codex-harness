@@ -62,3 +62,20 @@ test('知识库列表返回 visibility；private/system 均不改变 owner 与�
     gate.end('visibility', 'turn');
   }
 });
+
+test('多 Agent：非默认 Agent 的资料源带 agents/<id>/ 前缀，凭挂载的 read 读取共享知识库原文；未挂载、写入与普通文件照旧拒绝', async () => {
+  const shared = { sourceRoot: 'inputs/shared', wikiRoot: 'research/shared/wiki' }, foreign = { sourceRoot: 'inputs/foreign', wikiRoot: 'research/foreign/wiki' };
+  const side = (pathPrefix) => ({ assertCurrent() {}, allowsTool: () => true, pathPrefix, sources: [{ locator: 'agents/side/inputs', actions: ['read', 'create'] }], outputs: { directory: 'agents/side/outputs' },
+    definition: { agent: { id: 'side', knowledge: [{ kbId: 'shared', actions: ['read'] }] }, bindings: { knowledgeBases: { shared, foreign } } } });
+  const check = async (agent, action, path) => {
+    const gate = new PermissionGate({ scope: { ownerId: 'owner' }, agent });
+    gate.start({ id: 'job', threadId: 't' }); gate.started('t', 'turn');
+    return gate.run(gate.forTurn('t', 'turn'), async () => gate.check(action, { path }));
+  };
+  await check(side('agents/side'), 'read', 'inputs/shared/a.md');
+  await check(side('agents/side'), 'read', 'agents/side/inputs/own.md');
+  await assert.rejects(check(side('agents/side'), 'read', 'inputs/foreign/a.md'), /未授权/, '未挂载的知识库');
+  await assert.rejects(check(side('agents/side'), 'create', 'inputs/shared/new.md'), /未授权/, '知识库原文只读');
+  await assert.rejects(check(side('agents/side'), 'read', 'inputs/other.md'), /未授权/, '其他普通文件');
+  await assert.rejects(check(side(null), 'read', 'inputs/shared/a.md'), /未授权/, '没有前缀的 Agent 仍需资料源覆盖原文目录');
+});

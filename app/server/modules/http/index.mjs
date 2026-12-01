@@ -30,13 +30,31 @@ async function readBody(request) {
 }
 
 // HTTP 是客户端的入口；业务逻辑全部交给 sessions / messages 模块。
-export function createHttpService({ config, uiAgent = config.agent, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, permissionHub, usage = sessions.usage, readiness, log = console.error }) {
+// agentRegistry：多 Agent 时按 ?agent=、会话记录或默认 Agent 选择本次请求的运行环境；单 Agent 行为不变。
+const THREAD_BODY_ROUTES = new Set(['POST /sessions/resume', 'POST /messages', 'POST /tasks/confirm', 'POST /tasks/revise', 'POST /tasks/retry', 'POST /tasks/cancel', 'POST /queue/continue', 'POST /memory/contribution']);
+export function createHttpService({ config, uiAgent = config.agent, agentRegistry = null, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, permissionHub, usage = sessions.usage, readiness, log = console.error }) {
   const limits = new RequestLimits(config.deployment);
   const ready = readiness || createReadiness({ config, data, messages, tools });
   const version = revision(config.root);
   const streams = new Set();
   // 同一个事件推给多个 SSE 连接时，只序列化、脱敏一次。
   const encoded = new WeakMap();
+  // 请求选定的 Agent 必须在注册表里、Hub 允许当前用户使用，并开放对话出口。
+  const selectAgent = id => {
+    const entry = typeof id === 'string' ? agentRegistry.get(id) : undefined;
+    if (!entry) throw new AppError('资源不存在。', 404, 'AGENT_NOT_FOUND');
+    permissionHub?.checkResource('agent', id, 'use');
+    if (!entry.exits.chat) throw new AppError(`Agent ${id} 不开放对话出口，只能通过协作流程或委派使用。`, 403, 'AGENT_CHAT_CLOSED');
+    return id;
+  };
+  const listAgents = () => agentRegistry.list().filter(entry => {
+    if (!entry.exits.chat) return false;
+    try { permissionHub?.checkResource('agent', entry.id, 'use'); return true; } catch { return false; }
+  }).map(({ id, definition }) => {
+    const { name, description, starters } = definition.definition.agent;
+    return { id, ...(name ? { name } : {}), ...(description !== undefined ? { description } : {}), identity: definition.identity || null,
+      ...(starters !== undefined ? { starters } : {}), isDefault: definition === agentRegistry.defaultAgent };
+  });
   const encode = event => {
     let text = encoded.get(event);
     if (text === undefined) encoded.set(event, text = redact(event));
@@ -81,14 +99,18 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
       try { identity = preview ? { userId: claim.userId } : await accounts.authenticate(request.headers.authorization); }
       catch (error) { limits.request(null, source); throw error; }
       if (!preview && !request[rateChecked]) limits.request(identity.userId, source);
+      // 请求体只能读一次；多 Agent 选运行环境时可能先读出会话 id，路由处理复用同一结果。
+      let parsed;
+      const readJson = () => parsed ||= readBody(request);
       const dispatch = async () => {
       const url = new URL(request.url, "http://127.0.0.1");
       const route = `${request.method} ${url.pathname}`;
       if (permissionHub && (pathname.startsWith('/hub') || pathname === '/me/plan')) {
-        const result = await hubRoute(permissionHub, request.method, pathname, () => readBody(request));
+        const result = await hubRoute(permissionHub, request.method, pathname, readJson);
         return json(result.status, result.body);
       }
       if (route === 'GET /auth/me') return json(200, { user: identity.user });
+      if (route === 'GET /agents' && agentRegistry) return json(200, { agents: listAgents() });
       if (route === 'POST /auth/logout') { await accounts.logout(identity); return json(200, { loggedOut: true }); }
       if (route === 'GET /admin/readiness') {
         if (identity.role !== 'admin') throw new AppError('只有管理员可以查看生产就绪清单。', 403);
@@ -132,7 +154,7 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
         response.writeHead(200, previewHeaders(claim.path)); response.end(content); return;
       }
       if (route === 'POST /previews') {
-        const body = await readBody(request);
+        const body = await readJson();
         if (!files || Object.keys(body).join(',') !== 'path') throw previewMissing();
         let output;
         try { output = await files.read_preview({ path: previewPath(body.path) }); } catch { throw previewMissing(); }
@@ -171,15 +193,15 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
       if (route === 'GET /workspace' && files) return json(200, await files.list_files({ path: url.searchParams.get('path') || '' }));
       if (route === 'GET /workspace/read' && files) return json(200, await files.read_file({ path: url.searchParams.get('path'), max_chars: 262144 }));
       if (route === 'GET /knowledge/pages' && knowledge) return json(200, await knowledge.pages(url.searchParams.get('kbId')));
-      if (route === 'POST /knowledge/source' && knowledge) return json(201, await knowledge.importSource(await readBody(request)));
+      if (route === 'POST /knowledge/source' && knowledge) return json(201, await knowledge.importSource(await readJson()));
 
-      if (route === 'POST /knowledge' && knowledge) return json(201, await knowledge.create(await readBody(request)));
+      if (route === 'POST /knowledge' && knowledge) return json(201, await knowledge.create(await readJson()));
       if (request.method === 'DELETE' && /^\/knowledge\/[^/]+$/.test(pathname) && knowledge) return json(200, await knowledge.delete(decodeURIComponent(pathname.slice('/knowledge/'.length))));
       if (route === 'GET /knowledge' && knowledge) return json(200, { knowledge: await knowledge.list() });
       if (route === 'GET /knowledge/read' && knowledge) return json(200, await knowledge.read({ kbId: url.searchParams.get('kbId'), slug: url.searchParams.get('slug') }));
-      if (route === 'POST /knowledge/search' && knowledge) return json(200, await knowledge.search(await readBody(request)));
+      if (route === 'POST /knowledge/search' && knowledge) return json(200, await knowledge.search(await readJson()));
       if (route === 'POST /knowledge/index' && knowledge) {
-        const body = await readBody(request);
+        const body = await readJson();
         if (Object.keys(body).join(',') !== 'kbId') throw new AppError('只接受 kbId。');
         return json(202, await knowledge.enqueueIndex(body.kbId));
       }
@@ -187,7 +209,7 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
       if (route === 'GET /resources/read'  && resources) return json(200, await resources.readById(url.searchParams.get('id')));
       if (route === 'GET /preferences' && data?.repository) return json(200, { preferences: await data.repository.preferences(), injectedIntoContext: false });
       if (route === 'POST /preferences' && data?.repository) {
-        const body = await readBody(request);
+        const body = await readJson();
         await data.repository.setPreference(body.key, body.value); return json(200, { saved: true, injectedIntoContext: false });
       }
       if (route === "GET /models") return json(200, config.launch.router?.catalog() || {
@@ -197,20 +219,20 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
       if (route === "GET /memory") return json(200, await memory.snapshot());
       if (route === "GET /memory/summary") return json(200, await memory.summary());
       if (route === "POST /memory/contribution") {
-        const body = await readBody(request);
+        const body = await readJson();
         if (Object.keys(body).some(key => !["threadId", "enabled"].includes(key))) throw new AppError("记忆参与设置只接受 threadId 和 enabled。");
         return json(200, await memory.contribute(body.threadId, body.enabled));
       }
       if (route === "GET /tools") return json(200, tools.snapshot());
       if (route === "GET /sessions") return json(200, { sessions: await sessions.list(url.searchParams.get("q") || "") });
       if (route === "POST /sessions") {
-        const body = await readBody(request);
+        const body = await readJson();
         if (Object.keys(body).some(key => key !== 'agent')) throw new AppError('只接受 agent。', 400);
         if (permissionHub && body.agent) permissionHub.checkResource('agent', body.agent, 'use');
         return json(201, await sessions.create());
       }
       if (route === "POST /sessions/resume") {
-        const body = await readBody(request);
+        const body = await readJson();
         const session = await sessions.ensure(body.threadId);
         const missing = await data?.jobs?.missing?.(body.threadId) || [];
         return json(200, { ...session, ...(missing.length ? { warnings: missing.map(t => ({ taskId: t.id, message: t.error })) } : {}) });
@@ -220,14 +242,14 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
         await sessions.ensure(id);
         return json(200, { session: sessions.snapshot(id), queue: await messages.snapshot(id) });
       }
-      if (route === "POST /messages") return json(202, await messages.submit(await readBody(request)));
-      if (route === "POST /tasks/confirm") return json(200, await messages.confirm(await readBody(request)));
-      if (route === "POST /tasks/feedback") return json(200, await messages.feedback(await readBody(request)));
-      if (route === "POST /tasks/revise") return json(200, await messages.revise(await readBody(request)));
-      if (route === "POST /tasks/retry") return json(200, await messages.retry(await readBody(request)));
-      if (route === "POST /tasks/cancel") return json(200, await messages.cancel(await readBody(request)));
+      if (route === "POST /messages") return json(202, await messages.submit(await readJson()));
+      if (route === "POST /tasks/confirm") return json(200, await messages.confirm(await readJson()));
+      if (route === "POST /tasks/feedback") return json(200, await messages.feedback(await readJson()));
+      if (route === "POST /tasks/revise") return json(200, await messages.revise(await readJson()));
+      if (route === "POST /tasks/retry") return json(200, await messages.retry(await readJson()));
+      if (route === "POST /tasks/cancel") return json(200, await messages.cancel(await readJson()));
       if (route === "POST /queue/continue") {
-        const body = await readBody(request);
+        const body = await readJson();
         return json(200, await messages.continue(body.threadId));
       }
       if (route === "GET /events") {
@@ -274,14 +296,30 @@ export function createHttpService({ config, uiAgent = config.agent, accounts, se
       }
       throw new AppError("接口不存在。", 404);
       };
+      // Agent 列表只读注册表与 Hub 授权，不占用运行环境。
+      const leaseFree = pathname.startsWith('/auth/') || pathname.startsWith('/hub') || pathname === '/me/plan' || pathname === '/agents';
+      const requestUrl = new URL(request.url, "http://127.0.0.1"), requestRoute = `${request.method} ${pathname}`;
+      // 多 Agent：带会话的请求只按会话记录取 Agent，并在拉起进程前复查 Hub（套餐收回后返回 404）；
+      // 其他请求按 ?agent= 或 POST /sessions 的 agent，缺省为默认 Agent。
+      const lease = async operation => {
+        const thread = ['GET /state', 'GET /events'].includes(requestRoute) ? requestUrl.searchParams.get('threadId')
+          : THREAD_BODY_ROUTES.has(requestRoute) ? (await readJson().catch(() => null))?.threadId : undefined;
+        if (typeof thread === 'string' && thread) {
+          const agentId = await sessions.rpc.agentOf(thread);
+          permissionHub?.checkResource('agent', agentId, 'use');
+          return sessions.rpc.withAgent(identity.userId, agentId, operation);
+        }
+        const requested = requestUrl.searchParams.get('agent') ?? (requestRoute === 'POST /sessions' ? (await readJson().catch(() => null))?.agent : undefined);
+        return sessions.rpc.withAgent(identity.userId, requested != null ? selectAgent(requested) : null, operation);
+      };
       return await runIdentity(identity, () => {
-        const operation = () => gate && !pathname.startsWith('/hub') && pathname !== '/me/plan' && !pathname.startsWith('/auth/') ? gate.run(gate.user(), dispatch) : dispatch();
+        const operation = () => gate && !leaseFree ? gate.run(gate.user(), dispatch) : dispatch();
         const resourceOnly = config.sharding && (['/knowledge/search', '/knowledge/read', '/knowledge/pages', '/resources/read'].includes(pathname) ||
           (shardUser() && shardUser() !== identity.userId));
         const dispatchUser = () => {
           if (resourceOnly && gate?.forResource) return gate.forResource(operation);
-          if (sessions.rpc?.pool && !pathname.startsWith('/auth/') && !pathname.startsWith('/hub') && pathname !== '/me/plan')
-            return sessions.rpc.pool.withOwner(identity.userId, operation);
+          if (sessions.rpc?.pool && !leaseFree)
+            return sessions.rpc.multi && agentRegistry ? lease(operation) : sessions.rpc.pool.withOwner(identity.userId, operation);
           return operation();
         };
         const work = () => permissionHub ? permissionHub.withUser(identity.userId, dispatchUser) : dispatchUser();

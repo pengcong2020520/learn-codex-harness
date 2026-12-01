@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadAgentRegistry, MULTI_CLUSTER_ERROR, MULTI_DISABLED_ERROR } from '../server/modules/agents/registry.mjs';
+import { loadAgentRegistry, knowledgeAgent, MULTI_CLUSTER_ERROR } from '../server/modules/agents/registry.mjs';
+import { AgentDefinition } from '../server/modules/agents/index.mjs';
 import { selectAgentFile, selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { loadServerConfig } from '../server/modules/config/index.mjs';
 import { startAgentServer } from '../server/main.mjs';
@@ -112,6 +113,12 @@ test('委派目标必须存在且有有效 post 出口', t => {
   }
 });
 
+test('默认 Agent 必须开放对话出口：不点名建会话时不会绕过 exits.chat', t => {
+  const root = projectRoot(t);
+  changeAgent(root, 'alpha', value => { value.agent.exits = { chat: false, post: true }; });
+  registryError(root, /defaultAgent alpha 关闭了对话出口/);
+});
+
 test('所有工作区必须是同一物理根', t => {
   const root = projectRoot(t);
   fs.mkdirSync(path.join(root, 'other-workspace'));
@@ -156,7 +163,8 @@ test('默认 Agent 的资料源和产物不能覆盖 agents/，非默认项可�
   registryError(root, /Agent alpha.*bindings.sources.inputs.root.*覆盖 agents\//);
   changeAgent(root, 'alpha', value => { delete value.bindings.sources.inputs; });
   changeAgent(root, 'beta', value => { value.agent.outputs.directory = 'agents/beta'; });
-  assert.equal(loadAgentRegistry(root).get('beta').definition.outputs.directory, 'agents/beta');
+  // 非默认 Agent 的路径整体放在自己的 agents/<id>/ 下（M2），写 agents 段也只落在自己的家园里。
+  assert.equal(loadAgentRegistry(root).get('beta').definition.outputs.directory, 'agents/beta/agents/beta');
   changeAgent(root, 'alpha', value => { value.agent.outputs.directory = 'agents2'; });
   assert.equal(loadAgentRegistry(root).defaultAgent.outputs.directory, 'agents2');
 });
@@ -200,13 +208,16 @@ test('agents/ 覆盖检查不区分大小写；project.json 引用自身不会�
   assert.ok(rows.some(row => row.level === 'error'), formatAgentChecks(rows));
 });
 
-test('多 Agent 校验通过后，服务在数据连接与目录准备前报尚未启用', async t => {
+test('多 Agent 需要 PostgreSQL：未配置 DATABASE_URL 时在数据连接前拒绝，数据层不是 PostgreSQL 时也拒绝', async t => {
   const root = projectRoot(t), config = loadServerConfig(root, {});
   let connected = 0;
-  await assert.rejects(startAgentServer({ config, dataFactory: async () => { connected++; } }), new RegExp(MULTI_DISABLED_ERROR));
+  await assert.rejects(startAgentServer({ config, dataFactory: async () => { connected++; } }), /多 Agent 需要 PostgreSQL 数据层，请配置 DATABASE_URL/);
   assert.equal(connected, 0);
+  await assert.rejects(startAgentServer({ config: { ...config, data: { databaseUrl: 'postgres://fixture.invalid/agent' } }, log: () => {},
+    dataFactory: async () => { connected++; return { close: async () => {} }; } }), /多 Agent 需要 PostgreSQL 数据层/);
+  assert.equal(connected, 1);
   await assert.rejects(startAgentServer({ config: { ...config, clusterNodes: ['node-a', 'node-b'] }, dataFactory: async () => { connected++; } }), new RegExp(MULTI_CLUSTER_ERROR));
-  assert.equal(connected, 0);
+  assert.equal(connected, 1, '集群门禁在连接数据层之前');
 });
 
 test('agent:check 的 project.json 错误定位包含配置路径或 Agent id', t => {
@@ -223,4 +234,27 @@ test('agent:check 的 project.json 错误定位包含配置路径或 Agent id', 
     const rows = checkAgent('config/runtime/project.json', { root });
     assert.ok(rows.some(row => row.level === 'error' && /config\/runtime\/project.json|Agent /.test(row.title)), formatAgentChecks(rows));
   }
+});
+
+test('非默认 Agent 的资料源、产物、工作流写入范围与角色说明都换算到 agents/<id>/ 下；默认 Agent 不变', () => {
+  const file = path.join(app, 'examples/writing-assistant/agent.json');
+  const plain = new AgentDefinition(app, file), scoped = new AgentDefinition(app, file, { pathPrefix: 'agents/writer' });
+  assert.deepEqual(scoped.sources.map(source => source.locator), plain.sources.map(source => `agents/writer/${source.locator}`));
+  assert.equal(scoped.outputs.directory, `agents/writer/${plain.outputs.directory}`);
+  assert.deepEqual(scoped.outputs.formats, plain.outputs.formats);
+  const writes = definition => definition.workflows.resolve('write-article').steps.map(step => step.writes);
+  assert.deepEqual(writes(plain), [['drafts'], ['research', 'drafts', 'outputs']]);
+  assert.deepEqual(writes(scoped), writes(plain).map(targets => targets.map(target => `agents/writer/${target}`)));
+  assert.ok(scoped.instructions.includes('"locator":"agents/writer/') && !plain.instructions.includes('agents/writer/'));
+  // 原始定义不被改写：版本描述与界面展示仍读声明值。
+  assert.equal(scoped.definition.agent.outputs.directory, plain.outputs.directory);
+});
+
+test('知识库后台任务选择挂载了该库的 Agent，默认 Agent 优先，都没挂载时用默认 Agent', () => {
+  const agent = (id, kbIds) => ({ definition: { agent: { id, knowledge: kbIds.map(kbId => ({ kbId, mode: 'rag', actions: ['read', 'index'] })) } } });
+  const main = agent('main', ['shared']), side = agent('side', ['shared', 'private']), other = agent('other', []);
+  const registry = { defaultAgent: main, list: () => [main, other, side].map(definition => ({ definition })) };
+  assert.equal(knowledgeAgent(registry, 'shared'), 'main');
+  assert.equal(knowledgeAgent(registry, 'private'), 'side');
+  assert.equal(knowledgeAgent(registry, 'missing'), 'main');
 });

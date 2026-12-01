@@ -3,7 +3,6 @@ import path from "node:path";
 
 // 只用 Node 内置模块：配置向导在安装依赖之前就会加载配置模块，这里不能连带引入 ajv 等依赖。
 export const MULTI_CLUSTER_ERROR = "多 Agent 暂不支持集群模式（分片迁移与副本尚未覆盖多个家园）";
-export const MULTI_DISABLED_ERROR = "多 Agent 模式尚未启用：当前版本只校验 agentDefinitions 配置，请先使用单个 agentDefinition。";
 
 // 读不到或不是多 Agent 写法都按单 Agent 处理，由原来的单 Agent 选择器给出原有报错。
 export function hasMultiAgentSelection(root) {

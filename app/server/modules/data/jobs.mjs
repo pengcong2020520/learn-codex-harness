@@ -258,24 +258,28 @@ export class PostgresJobs extends Repository {
     const owners = (await this.systemQuery("SELECT DISTINCT c.owner_id FROM agent_data.conversations c WHERE c.instance_id=$1 AND $2::uuid IS NOT NULL")).rows;
     for (const row of owners) if (!this.sharding || this.sharding.owns(row.owner_id)) await runOwner(row.owner_id, () => this.recoverOwner(reason));
   }
-  async recoverOwner(reason) {
+  // agent 只在多 Agent 时给出 { id, isDefault }：一个 Agent 的进程丢失只处理它自己的会话；旧会话（agent_id 为空）归默认 Agent。
+  async recoverOwner(reason, agent = null) {
+    const scoped = (alias, index) => agent ? ` AND EXISTS(SELECT 1 FROM agent_data.conversations s WHERE s.instance_id=${alias}.instance_id AND s.id=${alias}.${alias === 'c' ? 'id' : 'thread_id'}
+      AND (s.agent_id=$${index} OR ($${index + 1}::boolean AND s.agent_id IS NULL)))` : '';
+    const extra = agent ? [agent.id, agent.isDefault === true] : [];
     await transaction(this.pool, async (client) => {
       await this.query(
-        `UPDATE agent_data.tasks t SET status='unconfirmed',error=$3 WHERE ${owned} AND status=ANY($4::text[])`,
-        [reason, executing],
+        `UPDATE agent_data.tasks t SET status='unconfirmed',error=$3 WHERE ${owned} AND status=ANY($4::text[])${scoped('t', 5)}`,
+        [reason, executing, ...extra],
         client,
       );
       await this.query(
         `UPDATE agent_data.conversations c SET paused=true WHERE instance_id=$1 AND owner_id=$2
-        AND EXISTS(SELECT 1 FROM agent_data.tasks t WHERE t.instance_id=c.instance_id AND t.thread_id=c.id AND status='unconfirmed')`,
-        [],
+        AND EXISTS(SELECT 1 FROM agent_data.tasks t WHERE t.instance_id=c.instance_id AND t.thread_id=c.id AND status='unconfirmed')${scoped('c', 3)}`,
+        extra,
         client,
       );
       // Queued is definitely not dispatched; recover only these via the durable outbox.
       const threads = (
         await this.query(
-          `SELECT DISTINCT t.thread_id FROM agent_data.tasks t WHERE ${owned} AND status='queued'`,
-          [],
+          `SELECT DISTINCT t.thread_id FROM agent_data.tasks t WHERE ${owned} AND status='queued'${scoped('t', 3)}`,
+          extra,
           client,
         )
       ).rows;

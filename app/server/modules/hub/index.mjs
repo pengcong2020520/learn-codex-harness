@@ -69,10 +69,11 @@ export class Hub {
     const group = snapshot.resources.get('tool_group:web');
     return decision(snapshot.user, 'use', group) === 200 && group.tools.includes('read_webpage');
   }
-  async allowedSkills(id) {
+  // system：所选 Agent 自己的系统 Skill（多 Agent 时各 Agent 不同）；个人 Skill 按用户，装进该用户的每个 Agent。
+  async allowedSkills(id, system = this.systemSkills()) {
     const snapshot = await this.snapshot(id, { allowDisabled: true });
     if (snapshot.user.disabled_at) return [];
-    return [...this.systemSkills(), ...[...snapshot.resources.values()].filter(r => r.type === 'skill' && r.files && !Array.isArray(r.files) && (owns(snapshot.user, r) || r.scope === 'system' || (r.scope === 'shared' && snapshot.user.grants.includes(key(r)))) && decision(snapshot.user, 'use', r) === 200).map(packagedSkill)];
+    return [...system, ...[...snapshot.resources.values()].filter(r => r.type === 'skill' && r.files && !Array.isArray(r.files) && (owns(snapshot.user, r) || r.scope === 'system' || (r.scope === 'shared' && snapshot.user.grants.includes(key(r)))) && decision(snapshot.user, 'use', r) === 200).map(packagedSkill)];
   }
   async audit(client, actor, action, type, id, before, after, detail = null) {
     await this.query(`INSERT INTO agent_data.permission_events(instance_id,actor_id,action,resource_type,resource_id,before_state,after_state,detail)

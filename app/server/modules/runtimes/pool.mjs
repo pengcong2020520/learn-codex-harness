@@ -27,9 +27,11 @@ export class RuntimePool extends EventEmitter {
   serial(operation) {
     const next = this.chain.catch(() => {}).then(operation); this.chain = next; return next;
   }
-  current(owner, agentId = null) {
+  // 不给 agentId 时取该用户当前租约（任一 Agent）；给出时只认这个"用户 × Agent"。
+  current(owner, agentId) {
     const entry = this.context.getStore();
-    return entry && entry.key === runtimeKey(owner, agentId) && entry.state === 'ready' ? entry.value : null;
+    if (!entry || entry.owner !== owner || entry.state !== 'ready') return null;
+    return agentId === undefined || entry.key === runtimeKey(owner, agentId) ? entry.value : null;
   }
   entriesOf(owner) { return [...this.entries.values()].filter(entry => entry.owner === owner); }
   async evictIdle(candidates) {
@@ -74,7 +76,11 @@ export class RuntimePool extends EventEmitter {
     this.closingValues.set(value, closing);
     return closing;
   }
-  withOwner(owner, operation) { return this.withRuntime(owner, null, operation); }
+  // 已在该用户某个 Agent 的租约里就沿用它（"当前 Agent"由租约决定）；否则取默认 Agent。单 Agent 部署默认为 null。
+  withOwner(owner, operation) {
+    const nested = this.context.getStore();
+    return this.withRuntime(owner, nested?.owner === owner ? nested.agentId : this.defaultAgentId ?? null, operation);
+  }
   // agentId 为空表示单 Agent 部署；多 Agent 时每个"用户 × Agent"一个进程，系统账号仍按用户。
   async withRuntime(owner, agentId, operation) {
     if (!owner) throw new Error('运行环境缺少可信 owner。');
@@ -171,6 +177,8 @@ export class RuntimePool extends EventEmitter {
     return this.serial(async () => {
       if (!entries.length) return this.onLost(owner, new Error('账号已禁用。'));
       for (const entry of entries) await this.remove(entry, new Error('账号已禁用，执行结果待核对。'));
+      // 多 Agent：此刻不在池里的 Agent 也属于这个用户，一并交给恢复流程，不等下次派发。
+      if (this.defaultAgentId != null) await this.onLost(owner, new Error('账号已禁用。'));
     });
   }
   sweep() {

@@ -58,7 +58,9 @@ export class MessageService {
   job(id) {
     return this.store.get(id);
   }
+  // 多 Agent：带会话的入口必须在该会话所属 Agent 的运行环境里执行，否则改取该租约后重入。
   async submit(body) {
+    if (this.rpc?.multi && !await this.rpc.onThread(body?.threadId)) return this.rpc.withThread(body.threadId, () => this.submit(body));
     if (this.rpc.pool && !this.rpc.current()) return this.rpc.withOwner(currentIdentity().userId, () => this.submit(body));
     this.permissionHub?.checkAgent(this.config.agent);
     if (this.closed || this.stopping || this.failure)
@@ -194,6 +196,10 @@ export class MessageService {
   }
   async feedback({ taskId, text, context, attachments = [], ...rest }) {
     if (Object.keys(rest).length) throw new AppError("意见只接受 taskId、text、context 与 attachments。", 400);
+    if (this.rpc?.multi) {
+      const threadId = typeof taskId === "string" ? (await this.job(taskId).catch(() => null))?.threadId : undefined;
+      if (!await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.feedback({ taskId, text, context, attachments }));
+    }
     if (this.rpc.pool && !this.rpc.current()) return this.rpc.withOwner(currentIdentity().userId, () => this.feedback({ taskId, text, context, attachments }));
     this.permissionHub?.checkAgent(this.config.agent);
     if (this.closed || this.stopping || this.failure) throw new AppError("执行服务不可用，请核对任务状态。", 503);
@@ -239,6 +245,7 @@ export class MessageService {
     if (turn?.status !== "completed" || job.mode === "append") return { status: turn?.status, checks: null };
     try {
       const evaluate = () => this.checkOutcome(job, turn);
+      if (job.userId && this.rpc?.multi) return await this.rpc.withThread(job.threadId, evaluate, job.userId);
       return await (job.userId && this.rpc.withOwner ? this.rpc.withOwner(job.userId, evaluate) : evaluate());
     } catch (error) {
       return { status: "needs-review", checks: null, error: `Workflow 验收未完成：${error.message}` };
@@ -252,7 +259,9 @@ export class MessageService {
       : resolve();
     const step = stepOf(workflow, job.step || 0);
     // Per-user runtime paths are already scoped; only shared runtimes need users/<id>.
-    const checks = step.checks.length ? runChecks(step.checks, turn, { workspaceDir: job.userId && this.config.agent?.runtime?.workspaceDir ? (this.config.agent.runtime.ownerId === job.userId ? this.config.agent.runtime.workspaceDir : userWorkspace(this.config.agent.workspacePath || this.config.agent.runtime.workspaceDir, job.userId)) : this.config.agent?.runtime?.workspaceDir, formats: this.config.agent?.outputs?.formats }) : null;
+    // 产物路径相对用户工作区；非默认 Agent 的运行目录在 agents/<id>/ 下，用 filesDir。
+    const runtime = this.config.agent?.runtime, filesDir = runtime?.filesDir || runtime?.workspaceDir;
+    const checks = step.checks.length ? runChecks(step.checks, turn, { workspaceDir: job.userId && filesDir ? (runtime.ownerId === job.userId ? filesDir : userWorkspace(this.config.agent.workspacePath || filesDir, job.userId)) : filesDir, formats: this.config.agent?.outputs?.formats }) : null;
     if (step.checks.length && !checksPassed(step.checks, checks)) return { status: "needs-review", checks };
     if (step.index < step.total - 1) return step.confirm ? { status: "waiting", checks } : { status: "queued", step: step.index + 1, checks };
     return { status: "completed", checks };
@@ -277,6 +286,7 @@ export class MessageService {
   }
   // 用户确认：等待中的多步任务进入下一步；模型提议的任务在用户身份下核对授权后排队。text 是可选的补充说明。
   async confirm({ threadId, taskId, text, ...rest }) {
+    if (this.rpc?.multi && !await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.confirm({ threadId, taskId, text, ...rest }));
     if (Object.keys(rest).length) throw new AppError("确认只接受 threadId、taskId 与 text。", 400);
     requireId(threadId, "会话 ID"); requireId(taskId, "任务 ID");
     const note = text == null || text === "" ? null : requireText(text);
@@ -298,6 +308,7 @@ export class MessageService {
   }
   // 修改意见复用 note；保持当前步，派发时沿用该步的权限与模型配置。
   async revise({ threadId, taskId, text, ...rest }) {
+    if (this.rpc?.multi && !await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.revise({ threadId, taskId, text, ...rest }));
     if (Object.keys(rest).length) throw new AppError("修改只接受 threadId、taskId 与 text。", 400);
     requireId(threadId, "会话 ID"); requireId(taskId, "任务 ID");
     const note = requireText(text, "修改意见", 2000);
@@ -317,6 +328,7 @@ export class MessageService {
   }
   // 只在用户核对失败结果后重排当前步骤；沿用 revise 计数和新建产物的约束。
   async retry({ threadId, taskId, text, ...rest }) {
+    if (this.rpc?.multi && !await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.retry({ threadId, taskId, text, ...rest }));
     if (Object.keys(rest).length) throw new AppError("重新生成只接受 threadId、taskId 与 text。", 400);
     requireId(threadId, "会话 ID"); requireId(taskId, "任务 ID");
     const note = text == null || text === '' ? null : requireText(text, "修改意见", 2000);
@@ -339,6 +351,7 @@ export class MessageService {
   }
   // 异常 single 任务由人明确结束；两种定位方式共用仓储状态校验、审计与发布。
   async cancel(input) {
+    if (this.rpc?.multi && !await this.rpc.onThread(input?.threadId)) return this.rpc.withThread(input.threadId, () => this.cancel(input));
     const { threadId, taskId, workflow, startedAt, takeover, ...rest } = input;
     const byWorkflow = Object.hasOwn(input, 'workflow') || Object.hasOwn(input, 'startedAt');
     if (Object.keys(rest).length || (takeover !== undefined && typeof takeover !== 'boolean')) throw new AppError("结束任务只接受 threadId、taskId、takeover，或 workflow、startedAt、takeover。", 400);
@@ -378,13 +391,20 @@ export class MessageService {
         const threads = new Map(jobs.filter(job => job.status === "queued").map(job => [job.threadId, job.userId]));
         for (const [id, ownerId] of threads) {
           if (this.runtimeTimers.has(id) || (this.config.sharding && !await this.config.sharding.canDispatch(ownerId))) continue;
-          const dispatch = () => this.serial(id, () => this.rpc.withOwner ? this.rpc.withOwner(ownerId, () => this.dispatch(id)) : this.dispatch(id));
+          // 多 Agent：按会话所属 Agent 取运行环境；它启动失败只影响这个 Agent 的任务。
+          let agentId;
+          const lease = async () => {
+            if (!this.rpc.multi) return this.rpc.withOwner(ownerId, () => this.dispatch(id));
+            agentId = await runOwner(ownerId, () => this.rpc.agentOf(id));
+            return this.rpc.withAgent(ownerId, agentId, () => this.dispatch(id));
+          };
+          const dispatch = () => this.serial(id, () => this.rpc.withOwner ? lease() : this.dispatch(id));
           try { await (ownerId ? runOwner(ownerId, () => this.permissionHub ? this.permissionHub.withUser(ownerId, dispatch) : dispatch()) : dispatch()); }
           catch (error) {
             if (this.rpc.pool) {
               // 运行环境容量不足/单个用户启动失败不能停止其他 owner 的派发。
               if (this.runtimeBusy(error)) this.retryRuntime(id, error);
-              else await runOwner(ownerId, () => this.failOwner(ownerId, error));
+              else await runOwner(ownerId, () => this.failOwner(ownerId, error, agentId));
             } else throw error;
           }
         }
@@ -655,6 +675,7 @@ export class MessageService {
       if (turn.status !== "completed") await this.store.pause(job.threadId);
       await this.wake(job.threadId);
     } else if (!this.timers.has(turnId)) {
+      const agentId = this.rpc?.multi ? this.rpc.currentAgentId() : undefined;
       const timer = setTimeout(() => {
         void this.serial(job.threadId, async () => {
           this.timers.delete(turnId);
@@ -666,7 +687,7 @@ export class MessageService {
           await this.store.pause(job.threadId);
           const interrupt = () => this.rpc.request("turn/interrupt", { threadId: job.threadId, turnId });
           await (job.userId ? runOwner(job.userId, interrupt) : interrupt());
-        }).catch(error => this.rpc.pool ? this.failOwner(job.userId, error) : this.fail(error));
+        }).catch(error => this.rpc.pool ? this.failOwner(job.userId, error, agentId) : this.fail(error));
       }, this.config.turnTimeoutMs ?? this.config.launch.timeoutMs);
       timer.unref();
       this.timers.set(turnId, timer);
@@ -695,6 +716,7 @@ export class MessageService {
     if (!this.queue) this.schedule(threadId);
   }
   async continue(threadId) {
+    if (this.rpc?.multi && !await this.rpc.onThread(threadId)) return this.rpc.withThread(threadId, () => this.continue(threadId));
     requireId(threadId, "会话 ID");
     this.permissionHub?.checkAgent(this.config.agent);
     if (this.closed || this.stopping || this.failure)
@@ -708,14 +730,16 @@ export class MessageService {
       return this.snapshot(threadId);
     });
   }
-  async failOwner(owner, error) {
+  // agentId 只在多 Agent 时给出：只处理该 Agent 的会话与任务；未给出时处理该用户的全部。
+  async failOwner(owner, error, agentId) {
     return runOwner(owner, async () => {
-      for (const [id, session] of this.sessions.sessions) if (session.ownerId === owner) {
+      for (const [id, session] of this.sessions.sessions) if (session.ownerId === owner && (agentId === undefined || session.agentId === agentId)) {
         this.gate?.end(id);
         for (const turn of session.turns.values()) { clearTimeout(this.timers.get(turn.id)); this.timers.delete(turn.id); }
         session.activeTurnId = null;
       }
-      await this.store.recoverOwner(error.message);
+      if (agentId === undefined) await this.store.recoverOwner(error.message);
+      else await this.store.recoverOwner(error.message, { id: agentId, isDefault: agentId === this.rpc.defaultAgentId });
       this.hub.publish('fatal', { message: '该用户运行环境已停止，执行结果待核对。' }, null, owner);
     });
   }

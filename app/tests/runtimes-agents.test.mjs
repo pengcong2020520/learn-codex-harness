@@ -9,6 +9,7 @@ import { RuntimePool, RUNTIME_LIMIT, USER_RUNTIME_LIMIT, runtimeKey } from '../s
 import { RuntimeRouter } from '../server/modules/runtimes/router.mjs';
 import { prepareDirectories, prepareAgentDirectories } from '../server/modules/runtimes/directories.mjs';
 import { OWNER_A as A, OWNER_B as B } from './accounts-fixture.mjs';
+import { runOwner } from '../server/modules/accounts/context.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture(t) {
@@ -47,7 +48,9 @@ test('pool：同一用户的不同 Agent 各起一个进程；同一 Agent 复�
   await f.pool.withRuntime(A, 'alpha', async value => {
     assert.strictEqual(f.pool.current(A, 'alpha'), value);
     assert.equal(f.pool.current(A, 'beta'), null);
-    assert.equal(f.pool.current(A), null);
+    assert.equal(f.pool.current(A, null), null, '单 Agent 的键（用户 id）不匹配 Agent 租约');
+    assert.strictEqual(f.pool.current(A), value, '不指定 Agent 时取该用户当前租约');
+    assert.equal(f.pool.current(B), null);
     // 嵌套请求另一个 Agent 不能复用当前租约。
     assert.strictEqual(await f.pool.withRuntime(A, 'beta', inner => inner), beta);
   });
@@ -89,6 +92,18 @@ test('pool：一个 Agent 崩溃只移除它自己；账号禁用关闭该用户
   assert.equal(f.pool.entriesOf(A).length, 0);
   assert.ok(f.pool.entries.has(`${B}/alpha`));
   await assert.rejects(() => f.get(A, 'gamma'), error => error.code === 'ACCOUNT_DISABLED');
+});
+
+test('pool：多 Agent 禁用账号时，此刻不在池里的 Agent 也交给恢复流程；单 Agent 只按池里的进程收尾', async t => {
+  const multi = fixture(t); multi.pool.defaultAgentId = 'alpha';
+  await multi.get(A, 'beta');
+  await multi.pool.disable(A); await tick();
+  // 不带 Agent 的 onLost 让恢复流程覆盖该用户全部会话与任务，包括 alpha 这类已被回收的进程。
+  assert.deepEqual(multi.lost, [`${A}/beta`, A]);
+  const single = fixture(t);
+  await single.pool.withOwner(A, value => value);
+  await single.pool.disable(A); await tick();
+  assert.deepEqual(single.lost, [A]);
 });
 
 test('pool：shouldRestart 收到 Agent；路由只把对应 Agent 的通知标给该用户', async t => {
@@ -146,4 +161,46 @@ test('家园目录：拒绝不合法的 Agent id 与中间符号链接', t => {
   fs.symlinkSync(outside, path.join(base.workspaceDir, 'agents'));
   assert.throws(() => prepareAgentDirectories(root, record, 'alpha', { isolated: false }), /符号链接/);
   assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('多 Agent 路由：无租约取默认 Agent、已有租约沿用；带 threadId 的请求按会话记录发往该 Agent 的进程；旧会话归默认 Agent', async t => {
+  const sent = [];
+  const pool = new RuntimePool({ create: async (owner, signal, agentId) => {
+    const rpc = new EventEmitter();
+    rpc.request = async (method, params) => { sent.push([agentId, method, params.threadId ?? null]); return {}; };
+    return { rpc, agentId, close: async () => {} };
+  } });
+  t.after(() => pool.close());
+  const router = new RuntimeRouter(pool, { defaultAgentId: 'alpha' });
+  const rows = { 'a-thread': { owner_id: A, agent_id: 'alpha' }, 'b-thread': { owner_id: A, agent_id: 'beta' }, legacy: { owner_id: A, agent_id: null } };
+  router.ownerOf = async id => rows[id].owner_id;
+  router.conversationOf = async id => { if (!rows[id]) throw Object.assign(new Error('missing'), { status: 404 }); return rows[id]; };
+  assert.equal(router.multi, true); assert.equal(pool.defaultAgentId, 'alpha');
+  assert.equal(await router.withOwner(A, value => value.agentId), 'alpha');
+  assert.equal(await router.withAgent(A, 'beta', () => router.withOwner(A, value => value.agentId)), 'beta', '已有租约时沿用当前 Agent');
+  await runOwner(A, async () => {
+    assert.equal(await router.agentOf('legacy'), 'alpha'); assert.equal(await router.agentOf('missing'), 'alpha');
+    assert.equal(await router.withThread('b-thread', () => router.currentAgentId()), 'beta');
+    await router.withAgent(A, 'alpha', async () => {
+      assert.equal(await router.onThread('a-thread'), true); assert.equal(await router.onThread('b-thread'), false);
+      assert.equal(await router.onThread(undefined), true);
+      // 持有 alpha 的租约也不能把 beta 会话的请求发给 alpha 的进程。
+      await router.request('turn/interrupt', { threadId: 'b-thread', turnId: 't' });
+      await router.request('thread/start', {});
+    });
+  });
+  assert.deepEqual(sent, [['beta', 'turn/interrupt', 'b-thread'], ['alpha', 'thread/start', null]]);
+});
+
+test('多 Agent 通知：带上运行环境的 Agent，会话属于另一个 Agent 时丢弃', async t => {
+  const pool = new RuntimePool({ create: async () => ({ rpc: new EventEmitter(), close: async () => {} }) });
+  t.after(() => pool.close());
+  const router = new RuntimeRouter(pool, { defaultAgentId: 'alpha' }), events = [];
+  router.sessions = { sessions: new Map([['a-thread', { ownerId: A, agentId: 'alpha' }], ['b-thread', { ownerId: A, agentId: 'beta' }]]) };
+  router.on('notification', message => events.push(message));
+  const value = await pool.withRuntime(A, 'beta', item => item);
+  router.attach(value, A, 'beta');
+  value.rpc.emit('notification', { method: 'turn/started', params: { threadId: 'a-thread' } });
+  value.rpc.emit('notification', { method: 'turn/started', params: { threadId: 'b-thread' } });
+  assert.deepEqual(events.map(event => [event.params.threadId, event.runtimeOwner, event.runtimeAgent]), [['b-thread', A, 'beta']]);
 });
