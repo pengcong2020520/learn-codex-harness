@@ -87,7 +87,7 @@ export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
         add('error', `${field} · SKILL.md frontmatter`, 'Skill 缺少名称或描述。', '在 SKILL.md 开头的 --- frontmatter 中填写非空 name 和 description。');
       } else available.add(skill.id);
       if (ontology) for (const problem of skillProblems(skillText)) add('error', field, problem,
-        '在 SKILL.md 写 ## 触发条件、## 执行步骤、## 正反例、## 验收清单四节及各节正文；去掉 frontmatter 和 HTML 注释后的正文至少 500 个 Unicode 字符，清除 TODO 与待补充标记。');
+        '在 SKILL.md 写 ## 触发条件、## 执行步骤、## 正反例、## 验收清单四节及各节正文；正文至少 500 个非空白字符（不计 frontmatter、HTML 注释与空白），清除 TODO 与待补充标记。');
     } catch (error) { add(ontology && !skill.required && error.code === 'ENOENT' ? 'warning' : 'error', field, 'Skill 文件不存在或路径无效。', '在绑定路径创建 SKILL.md 普通文件，并同时核对 agent.skills 与 bindings.skills。'); }
   }
   let router;

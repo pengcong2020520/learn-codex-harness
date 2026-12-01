@@ -100,13 +100,17 @@ test('HTML 注释不能拼出角色标题', () => {
   assert.deepEqual(roleProblems('##<!--\n--> 立场\n正文\n## 规程\n正文'), ['缺少 ## 立场 小节。']);
 });
 
+test('文件开头的 BOM 不妨碍识别角色标题', () => {
+  assert.deepEqual(roleProblems('\uFEFF## 立场\n正文\n## 规程\n正文'), []);
+});
+
 test('零宽字符不能充当小节正文', () => {
   assert.deepEqual(roleProblems('## 立场\n\u200b\n## 规程\n正文'), ['## 立场 小节正文为空。']);
 });
 
 test('1.3 Skill 字数、章节、占位标记均阻止装配', async t => {
   const cases = [
-    ['少于 500 字', () => '## 触发条件\n用\n## 执行步骤\n做\n## 正反例\n辨\n## 验收清单\n查', /正文少于 500/, /正文少于 500/],
+    ['少于 500 个非空白字符', () => '## 触发条件\n用\n## 执行步骤\n做\n## 正反例\n辨\n## 验收清单\n查', /正文少于 500 个非空白字符/, /正文少于 500 个非空白字符/],
     ...['触发条件', '执行步骤', '正反例', '验收清单'].map(name => [
       `缺 ${name}`, text => text.replace(`## ${name}`, `## 其他${name}`), new RegExp(`缺少 ## ${name}`), new RegExp(`缺少 ## ${name}`)
     ]),
@@ -121,13 +125,15 @@ test('1.3 Skill 字数、章节、占位标记均阻止装配', async t => {
   });
 });
 
-test('Skill 正文按 Unicode 码点计算 500 字边界', () => {
+test('Skill 正文按非空白码点计算 499/500 字符边界', () => {
   const sections = '## 触发条件\n用\n## 执行步骤\n做\n## 正反例\n辨\n## 验收清单\n查\n';
   const frontmatter = '---\nname: sample\ndescription: 样例\n---\n';
-  const body = sections.trim() + '文'.repeat(500 - [...sections.trim()].length);
-  assert.equal([...body.trim()].length, 500);
-  assert.deepEqual(skillProblems(frontmatter + '<!-- 注释不计数 -->\n' + body), []);
-  assert.ok(skillProblems(frontmatter + body.slice(0, -1)).some(problem => problem.includes('少于 500')));
+  const body499 = sections + '文'.repeat(472);
+  const body500 = sections + '文'.repeat(236) + ' \n\t' + '文'.repeat(236) + '😀';
+  assert.deepEqual(skillProblems(frontmatter + body499), ['正文少于 500 个非空白字符。']);
+  assert.deepEqual(skillProblems(frontmatter + '<!-- 注释不计数 -->\n' + body500), []);
+  assert.deepEqual(skillProblems('\uFEFF' + frontmatter + body500), []);
+  assert.deepEqual(skillProblems('\uFEFF' + frontmatter + body499), ['正文少于 500 个非空白字符。']);
 });
 
 test('Skill 围栏内的四节标题不建立小节', () => {
@@ -135,13 +141,15 @@ test('Skill 围栏内的四节标题不建立小节', () => {
   assert.deepEqual(skillProblems(text), ['触发条件', '执行步骤', '正反例', '验收清单'].map(name => `缺少 ## ${name} 小节。`));
 });
 
-test('Skill 的 CRLF 和 HTML 注释不补足 500 码点', () => {
+test('Skill 的 CRLF、HTML 注释和空行不补足 500 个非空白字符', () => {
   const sections = '## 触发条件\n用\n## 执行步骤\n做\n## 正反例\n辨\n## 验收清单\n查\n';
-  const body = sections + '文'.repeat(499 - [...sections].length);
-  assert.ok(skillProblems(body.replaceAll('\n', '\r\n')).some(problem => problem.includes('少于 500')));
-  assert.deepEqual(skillProblems((body + '文').replaceAll('\n', '\r\n')), []);
-  assert.ok(skillProblems(body + '<!--' + '文'.repeat(200) + '-->').some(problem => problem.includes('少于 500')));
-  assert.ok(skillProblems(body + '\u200b').some(problem => problem.includes('少于 500')));
+  const body499 = sections + '文'.repeat(472);
+  assert.deepEqual(skillProblems(body499.replaceAll('\n', '\r\n')), ['正文少于 500 个非空白字符。']);
+  assert.deepEqual(skillProblems((body499 + '文').replaceAll('\n', '\r\n')), []);
+  assert.deepEqual(skillProblems(body499 + '<!--' + '文'.repeat(200) + '-->'), ['正文少于 500 个非空白字符。']);
+  assert.deepEqual(skillProblems(body499 + '\u200b'), ['正文少于 500 个非空白字符。']);
+  assert.deepEqual(skillProblems(sections + '文'.repeat(236) + '<!--' + '\n'.repeat(30) + '-->' + '文'.repeat(236)), ['正文少于 500 个非空白字符。']);
+  assert.deepEqual(skillProblems(sections + '文'.repeat(236) + '\n'.repeat(101) + '文'.repeat(236)), ['正文少于 500 个非空白字符。']);
 });
 
 test('1.3 身份、出口与委派字段遵守 schema 边界', () => {

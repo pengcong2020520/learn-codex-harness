@@ -1,4 +1,4 @@
-const normalizeNewlines = text => text.replace(/\r\n?/g, '\n');
+const normalizeNewlines = text => text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 const withoutComments = text => text.replace(/<!--[\s\S]*?-->/g, comment => comment.match(/\n/g)?.join('') || '');
 const withoutZeroWidth = text => text.replace(/[\u200B\u200C\u200D\u2060\uFEFF]/g, '');
 
@@ -32,7 +32,8 @@ export function skillProblems(text) {
   const normalized = normalizeNewlines(text);
   const body = normalized.replace(/^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/, '');
   const problems = [];
-  if ([...withoutZeroWidth(withoutComments(body)).trim()].length < 500) problems.push('正文少于 500 个 Unicode 字符。');
+  const countedBody = withoutZeroWidth(body.replace(/<!--[\s\S]*?-->/g, '')).replace(/\s/gu, '');
+  if ([...countedBody].length < 500) problems.push('正文少于 500 个非空白字符。');
   problems.push(...sectionProblems(body, ['触发条件', '执行步骤', '正反例', '验收清单']));
   if (/TODO[:：]|待补充/.test(normalized)) problems.push('含 TODO 或待补充标记。');
   return problems;

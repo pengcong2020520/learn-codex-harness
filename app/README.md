@@ -140,7 +140,7 @@ npm run agent:new -- my-agent
 
 在 `agents/my-agent/skills/<技能名>/SKILL.md` 中写名称、描述和工作步骤，再同时登记 `agent.skills` 与 `bindings.skills`。启动用户运行环境时同步到该用户的 `CODEX_HOME`；可用 `$task-guide` 显式选择生成的 Skill，也可由 Workflow 指定。支持 `references/` 下的 `.md`、`.txt` 参考资料，不支持把可执行脚本混进 Skill。方法与权限的分工见 [s10 Skill 与 Workflow](../stages/s10-skill-workflow/README.md)。
 
-1.3 的 Skill 还需包含正文非空的 `## 触发条件`、`## 执行步骤`、`## 正反例`、`## 验收清单` 四节；去掉 frontmatter 和 HTML 注释后的正文至少 500 个 Unicode 字符。
+1.3 的 Skill 还需包含正文非空的 `## 触发条件`、`## 执行步骤`、`## 正反例`、`## 验收清单` 四节；正文至少 500 个非空白字符（不计 frontmatter、HTML 注释与空白）。
 
 ### 工具：声明能力和资料范围
 
