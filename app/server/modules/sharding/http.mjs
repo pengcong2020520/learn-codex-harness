@@ -12,11 +12,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { runIdentity, runOwner } from '../accounts/context.mjs';
 import { withShardUser } from './fence.mjs';
 import { authorizeMove } from './operations.mjs';
-import { transferLimit, assertTransferSpace, limitTransfer } from './transfer.mjs';
+import { transferLimit, assertTransferSpace, limitTransfer, transferKinds, prepareTransferDirectories } from './transfer.mjs';
 import { authenticateNode, nodeHeaders, validateRoute, routedRequest, forwardHttp, bufferBody, streamResponse, targetOf, unavailable } from './routing.mjs';
 import { moveUser } from './move.mjs';
 import { exportTree, importTree } from './transfer.mjs';
-import { prepareDirectories } from '../runtimes/directories.mjs';
 import { RuntimeStore } from '../runtimes/store.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 
@@ -99,6 +98,8 @@ export function createShardedHandler(coordination, service, runtime, control) {
     }
     if (pathname === '/internal/transfer' && req.method === 'PUT') {
       const userId = url.searchParams.get('user'), kind = url.searchParams.get('kind');
+      // 只接收本节点注册表里有的目录；各节点的 Agent 注册表必须一致。
+      if (!transferKinds(app.runtimes?.agentHomes).includes(kind)) throw new AppError('迁移目录类型不在本节点的 Agent 注册表内。', 400);
       const check = () => authorizeMove(app.data.pool, { operationId: url.searchParams.get('operationId'), userId, caller, receiver: runtime.nodeId, step: 'transfer' });
       await check();
       await paused(userId);
@@ -160,21 +161,22 @@ export function createShardedHandler(coordination, service, runtime, control) {
       await app.runtimes.waitSkills?.(userId);
       await app.usage.pending;
       const busy = (await app.data.pool.query(`SELECT EXISTS(SELECT 1 FROM agent_data.tasks t JOIN agent_data.conversations c ON c.instance_id=t.instance_id AND c.id=t.thread_id WHERE c.instance_id=$1 AND c.owner_id=$2 AND t.status IN ('starting','running','steering')) OR EXISTS(SELECT 1 FROM agent_data.knowledge_jobs j JOIN agent_data.knowledge_bases k ON k.instance_id=j.instance_id AND k.id=j.kb_id WHERE j.instance_id=$1 AND k.owner_id=$2 AND j.state='running') AS busy`, [app.data.scope.instanceId, userId])).rows[0].busy;
-      const entry = app.runtimes.pool.entries.get(userId);
-      if (busy || entry?.refs || runtime.inflight?.get(userId)) return json(200, { drained: false });
-      if (entry) await app.runtimes.pool.remove(entry);
+      // 多 Agent：同一用户每个 Agent 一个进程，任一占用都算忙；排空后全部回收。
+      const entries = app.runtimes.pool.entriesOf(userId);
+      if (busy || entries.some(entry => entry.refs) || runtime.inflight?.get(userId)) return json(200, { drained: false });
+      for (const entry of entries) await app.runtimes.pool.remove(entry);
       await app.usage.pending;
       // Source creates an empty runtime mapping/tree if the user has never logged in.
       await runOwner(userId, async () => {
         const record = await new RuntimeStore(app.data.pool, app.data.scope.instanceId, app.config.root).ensure(userId);
-        prepareDirectories(app.config.root, record, { isolated: process.getuid() === 0 });
+        prepareTransferDirectories(app.config.root, record, transferKinds(app.runtimes?.agentHomes));
       });
       return json(200, { drained: true });
     }
     if (pathname === '/internal/copy') {
       return json(200, await exclusive(runtime.copies, userId, async () => {
       const record = await recordFor(userId), address = nodeAddress(runtime, operation.target_node);
-      for (const kind of ['home','workspace']) {
+      for (const kind of transferKinds(app.runtimes?.agentHomes)) {
         app.config.generation?.assert();
         const tar = exportTree(app.config.root, record, kind);
         try {

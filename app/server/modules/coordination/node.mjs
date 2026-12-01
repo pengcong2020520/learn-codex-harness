@@ -3,10 +3,12 @@ import { configureReplicationTimeouts } from '../replication/request-timeout.mjs
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { loadServerConfig, loadEnvironment } from '../config/index.mjs';
 import { revision } from '../deployment/index.mjs';
 import { AgentDefinition } from '../agents/index.mjs';
-import { hasMultiAgentSelection, assertMultiAgentCluster } from '../agents/multi-gate.mjs';
+import { hasMultiAgentSelection } from '../agents/multi-gate.mjs';
+import { loadAgentRegistry } from '../agents/registry.mjs';
 import { RUNTIME_LIMIT } from '../runtimes/pool.mjs';
 import { startAgentServer } from '../../main.mjs';
 import { connectEtcd } from './etcd.mjs';
@@ -25,8 +27,8 @@ export { createShardedHandler as nodeHandler } from '../sharding/http.mjs';
 
 export async function startCoordinatedServer({ config = loadServerConfig(), env = loadEnvironment(config.root), connect = connectEtcd, database = openDatabase,
   start = options => startAgentServer(options), log = console.log } = {}) {
-  // 调用方可能注入配置；按 project.json 再判断一次，多节点时在连接数据库与 etcd 之前拒绝。
-  assertMultiAgentCluster(config.multiAgent ?? (!env.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(config.root)), { clusterNodes: config.clusterNodes });
+  // 调用方可能注入配置；按 project.json 再判断一次是否多 Agent。
+  const multiAgent = config.multiAgent ?? (!env.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(config.root));
   const nodeId = env.AGENT_NODE_ID;
   const nodes = config.clusterNodes;
   if (!nodes?.includes(nodeId)) throw new Error('AGENT_NODE_ID 必须属于 AGENT_CLUSTER_NODES 配置。');
@@ -37,9 +39,13 @@ export async function startCoordinatedServer({ config = loadServerConfig(), env 
   try { assertClusterOwners((await pool.query('SELECT node_id,replica FROM agent_data.shard_owners')).rows, nodes); }
   catch (error) { await pool.end(); throw error; }
   const adapter = await connect(env.ETCD_ENDPOINT || 'http://etcd:2379', { username: env.ETCD_USERNAME || nodeId, password: env.ETCD_PASSWORD }, { prefix: env.ETCD_PREFIX }).catch(async error => { await pool.end(); throw error; });
-  const agent = new AgentDefinition(config.root, config.agentFile);
+  // 成员记录里的 Agent 指纹：单 Agent 只算这一个定义；多 Agent 覆盖 project.json 与全部 Agent。
+  const agents = multiAgent ? loadAgentRegistry(config.root).list().map(entry => entry.definition) : [new AgentDefinition(config.root, config.agentFile)];
+  const agentHash = createHash('sha256');
+  if (multiAgent) agentHash.update(fs.readFileSync(path.join(config.root, 'config/runtime/project.json')));
+  for (const agent of agents) agentHash.update(fs.readFileSync(agent.file)).update(agent.instructions);
   const coordination = new Coordination({ ...adapter, nodeId, address: env.AGENT_NODE_ADDRESS || `http://${nodeId}:${config.port}`,
-    revision: revision(config.root), agentHash: createHash('sha256').update(fs.readFileSync(agent.file)).update(agent.instructions).digest('hex'), capacity: RUNTIME_LIMIT });
+    revision: revision(config.root), agentHash: agentHash.digest('hex'), capacity: RUNTIME_LIMIT });
   const cache = await new RouteCache(adapter.client, env.AGENT_SHARD_STRATEGY || 'slots').open();
   const runtime = new ShardRuntime({ nodeId, cache, coordination, key: env.AGENT_NODE_KEY, keyHashes, nodes });
   runtime.config = { allowedOrigins: config.allowedOrigins };

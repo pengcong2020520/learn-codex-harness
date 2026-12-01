@@ -307,7 +307,7 @@ Codex App Server 负责原生执行循环；脚手架在外层提供常驻服务
 - 角色评测的在线执行器尚未适配当前多用户与集群运行方式，不能把已有评测命令当作脚手架上线验收。
 - 管理员网页尚未实现；账号维护使用上述命令。
 - 当前按用户隔离进程、uid 与文件目录；按用户的容器级隔离属于生产加固工作。
-- 多 Agent 需要 PostgreSQL，暂不支持集群；网页还没有 Agent 切换，非默认 Agent 暂不能上传文件和预览 HTML，见 [多 Agent 说明](docs/multi-agent.md#当前限制)。
+- 多 Agent 需要 PostgreSQL；网页还没有 Agent 切换，非默认 Agent 暂不能上传文件和预览 HTML，见 [多 Agent 说明](docs/multi-agent.md#当前限制)。
 
 ## 上传 PRD 与参考图
 

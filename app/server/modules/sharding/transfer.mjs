@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pipeline } from 'node:stream/promises';
-import { prepareDirectories, assertRealPath, runtimeHome } from '../runtimes/directories.mjs';
+import { prepareDirectories, prepareAgentDirectories, assertRealPath, runtimeHome, agentHome } from '../runtimes/directories.mjs';
 import { stderrCollector, subprocessFailure } from './transfer-diagnostics.mjs';
 const exec = promisify(execFile);
 export const MAX_TRANSFER_BYTES = 1024 ** 3;
@@ -31,16 +31,26 @@ export function limitTransfer(limit = transferLimit()) {
   } });
 }
 export const restoredMode = (mode, directory) => mode & (directory ? 0o2777 : 0o777);
+// 多 Agent：每个非默认 Agent 的 CODEX_HOME 是一个 agent:<id> 目录，属主与跳过 tmp/ 的规则同 home。
+// 它的工作区在用户 workspace 之内，随 workspace 一起传输。
+export const homeKind = kind => kind === 'home' || /^agent:[^/]+$/.test(kind);
+export const transferKinds = (agentIds = []) => ['home', 'workspace', ...agentIds.map(id => 'agent:' + id)];
 export function transferPath(root, record, kind) {
   if (!/^[a-f0-9-]{36}$/.test(record.user_id) || !Number.isInteger(record.uid) || record.uid < 10001) throw new Error('无效运行环境。');
-  const home = runtimeHome(root, record);
-  if (kind === 'home') return home;
+  if (kind === 'home') return runtimeHome(root, record);
   if (kind === 'workspace') return path.join(root, 'workspace/users', record.user_id);
-  throw new Error('只允许 CODEX_HOME 与用户 workspace。');
+  if (homeKind(kind)) return agentHome(root, record.user_id, kind.slice('agent:'.length));
+  throw new Error('只允许 CODEX_HOME、Agent 家园与用户 workspace。');
+}
+// 导出前（含从未登录过的用户）建好全部目录，保证每种目录都能导出；接收端发布前同样补齐父目录。
+export function prepareTransferDirectories(root, record, kinds = transferKinds()) {
+  const options = { isolated: process.getuid() === 0 };
+  prepareDirectories(root, record, options);
+  for (const kind of kinds) if (kind.startsWith('agent:')) prepareAgentDirectories(root, record, kind.slice('agent:'.length), options);
 }
 export function exportTree(root, record, kind, { maxBytes } = {}) {
   const directory = transferPath(root, record, kind); assertRealPath(directory);
-  const identity = kind === 'home' ? { uid: record.uid, gid: record.uid } : { uid: process.getuid(), gid: process.getgid() };
+  const identity = homeKind(kind) ? { uid: record.uid, gid: record.uid } : { uid: process.getuid(), gid: process.getgid() };
   const child = spawn(process.execPath, [fileURLToPath(new URL('./transfer-worker.mjs', import.meta.url)), directory, kind, String(record.uid)], {
     ...identity, cwd: '/', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' }, stdio: ['ignore','pipe','pipe'],
   });
@@ -63,7 +73,7 @@ export function exportTree(root, record, kind, { maxBytes } = {}) {
   } };
 }
 export function validateTarListing(text, uid, kind = 'home') {
-  if (!['home', 'workspace'].includes(kind)) throw new Error('无效目录类型。');
+  if (kind !== 'workspace' && !homeKind(kind)) throw new Error('无效目录类型。');
   const lines = text.trim().split('\n').filter(Boolean);
   if (!lines.length) throw new Error('空归档。');
   const entries = new Map();
@@ -98,7 +108,7 @@ function restoreOwners(stage, entries) {
   if (visited !== entries.size) throw new Error('解包条目缺失。');
 }
 export async function removePreviousTree(previous, record, kind) {
-  if (kind === 'home' && process.getuid() === 0 && fs.lstatSync(previous).uid === record.uid) {
+  if (homeKind(kind) && process.getuid() === 0 && fs.lstatSync(previous).uid === record.uid) {
     // The service has no DAC_OVERRIDE, and the user cannot unlink from the root-owned parent.
     await exec(process.execPath, [fileURLToPath(new URL('./transfer-cleanup.mjs', import.meta.url)), previous], {
       uid: record.uid, gid: record.uid, cwd: '/', env: { PATH: '/usr/bin:/bin' },
@@ -129,7 +139,7 @@ export async function importTree(root, record, kind, input, beforePublish = asyn
   // Stage next to the destination: .data and workspace are separate bind mounts, and rename() cannot cross mounts (EXDEV).
   const id = randomUUID(), archive = path.join(parent, id + '.tar'), stage = path.join(path.dirname(target), '.move-' + id);
   // Create the user's parent directories first (correct owner/mode); on a fresh target node they may not exist yet.
-  prepareDirectories(root, record, { isolated: process.getuid() === 0 });
+  prepareTransferDirectories(root, record, [kind]);
   assertRealPath(path.dirname(target));
   fs.mkdirSync(stage, { mode: 0o700 });
   let staged = false;
@@ -143,7 +153,7 @@ export async function importTree(root, record, kind, input, beforePublish = asyn
     try { restoreOwners(stage, entries); }
     catch (error) { throw subprocessFailure(error, { kind, phase: 'restore', stderr: extracted.stderr, exitCode: 0 }); }
     await beforePublish();
-    prepareDirectories(root, record, { isolated: process.getuid() === 0 });
+    prepareTransferDirectories(root, record, [kind]);
     if (stageOnly) { staged = true; return { stage, target, kind }; }
     // Keep any previous destination until this copy is complete. Never merge stale SQLite files.
     await publishTree(stage, target, { keepPrevious, log, removePrevious: previous => removePreviousTree(previous, record, kind) });

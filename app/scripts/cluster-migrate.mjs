@@ -22,6 +22,8 @@ export async function provisionNodeRoles(pool, passwords, database = 'agent') {
     await pool.query(`GRANT UPDATE(plan_id) ON agent_data.users TO ${role}`);
     await pool.query(`GRANT INSERT, UPDATE(last_seen_at, revoked_at) ON agent_data.auth_sessions TO ${role}`);
     await pool.query(`GRANT INSERT ON agent_data.agent_versions TO ${role}`);
+    // 家园主人只在第一次多 Agent 启动时写入；改它要先迁移原用户目录，节点不能改写或删除。
+    await pool.query(`REVOKE UPDATE, DELETE ON agent_data.agent_home_owner FROM ${role}`);
     await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA agent_data TO ${role}`);
     await pool.query(`REVOKE INSERT, UPDATE, DELETE ON agent_data.migrations FROM ${role}`);
     await pool.query(`REVOKE INSERT, UPDATE, DELETE ON agent_data.cluster_term FROM ${role}`);

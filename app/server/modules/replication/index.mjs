@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runOwner, currentIdentity } from '../accounts/context.mjs';
 import { RuntimeStore } from '../runtimes/store.mjs';
-import { prepareDirectories } from '../runtimes/directories.mjs';
-import { importTree, transferPath, transferLimit } from '../sharding/transfer.mjs';
+import { importTree, transferPath, transferLimit, transferKinds, homeKind, prepareTransferDirectories } from '../sharding/transfer.mjs';
 import { nodeHeaders, targetOf } from '../sharding/routing.mjs';
 import { copyContent, receiveContent, contentFiles } from '../sharding/http.mjs';
 import { transaction } from '../data/database.mjs';
@@ -20,15 +19,21 @@ import { ReplicationWorker } from './worker.mjs';
 import { ReplicationSpool } from './spool.mjs';
 import { ReplicationRateLimiter, replicationRateLimit, sendArchive } from './transport.mjs';
 const exec=promisify(execFile);
-export function replicaHomeMissing(root, record) {
+export function replicaHomeMissing(root, record, kind = 'home') {
   if (!record) return true;
-  try { fs.lstatSync(transferPath(root, record, 'home')); return false; }
+  try { fs.lstatSync(transferPath(root, record, kind)); return false; }
   catch (error) { if (error.code === 'ENOENT') return true; throw error; }
 }
-export async function directoryHash(root,record) {
+// 多 Agent：按会话所属 Agent 判断它的家园是否缺失。新增 Agent 还没复制过的空家园
+// 只牵连这个 Agent 的会话，不把默认 Agent 已经对齐的会话标成丢失。
+export function missingHomeOf(root, record, kinds = transferKinds()) {
+  const missing = new Set(kinds.filter(kind => homeKind(kind) && replicaHomeMissing(root, record, kind)));
+  return row => missing.has(row.agent_id && kinds.includes('agent:' + row.agent_id) ? 'agent:' + row.agent_id : 'home');
+}
+export async function directoryHash(root,record,kinds=transferKinds()) {
   const hash=createHash('sha256');
-  for(const kind of ['home','workspace']) {
-    const identity=kind==='home'?{uid:record.uid,gid:record.uid}:{uid:process.getuid(),gid:process.getgid()};
+  for(const kind of kinds) {
+    const identity=homeKind(kind)?{uid:record.uid,gid:record.uid}:{uid:process.getuid(),gid:process.getgid()};
     const {stdout}=await exec(process.execPath,[fileURLToPath(new URL('./hash-worker.mjs',import.meta.url)),transferPath(root,record,kind),kind,String(transferLimit())],
       {...identity,cwd:'/',env:{PATH:'/usr/bin:/bin'},timeout:30000}).catch(error=>{
         if(error.stderr?.includes('TRANSFER_TOO_LARGE'))throw new AppError('目录过大：复制内容超过接收上限。',413,'TRANSFER_TOO_LARGE');
@@ -48,7 +53,9 @@ export async function authorizeReplica(db,{userId,caller,receiver,epoch,token}) 
 }
 export function attachReplication(app,runtime,control) {
   const limiter=new ReplicationRateLimiter(app.config.replicationRateLimit ?? replicationRateLimit());
-  const spool=new ReplicationSpool(app.config.root);
+  // 多 Agent 时每个非默认 Agent 的家园各是一种目录；单 Agent 仍是 home 与 workspace。
+  const kinds=transferKinds(app.runtimes?.agentHomes);
+  const spool=new ReplicationSpool(app.config.root,{kinds});
   const store=new ReplicationStore(app.data.pool,app.data.scope.instanceId);
   const recordFor=async userId=>(await businessQuery(app.data.pool,'SELECT * FROM agent_data.user_runtimes WHERE instance_id=$1 AND user_id=$2',[app.data.scope.instanceId,userId])).rows[0];
   const controlCall=async (action,body)=>{
@@ -61,28 +68,29 @@ export function attachReplication(app,runtime,control) {
       if(runtime.paused.has(userId)) return false;
       runtime.paused.add(userId);held.add(userId);
       // atBoundary installs pool.withOwner and hub.withUser under the explicit runOwner scope.
-      if(app.runtimes.pool.entries.has(userId)) await app.sessions.atBoundary(async()=>{});
+      if(app.runtimes.pool.entriesOf(userId).length) await app.sessions.atBoundary(async()=>{});
       app.runtimes.pool.blocked.add(userId);
       await app.media?.waitOwner?.(userId);await app.runtimes.waitSkills?.(userId);await app.usage.pending;
-      const entry=app.runtimes.pool.entries.get(userId);
-      if((await store.boundary(userId)).busy || entry?.refs || runtime.inflight?.get(userId)) return false;
-      if(entry) await app.runtimes.pool.remove(entry);
+      // 多 Agent：同一用户每个 Agent 一个进程，任一占用都算忙；静默后全部回收。
+      const entries=app.runtimes.pool.entriesOf(userId);
+      if((await store.boundary(userId)).busy || entries.some(entry=>entry.refs) || runtime.inflight?.get(userId)) return false;
+      for(const entry of entries) await app.runtimes.pool.remove(entry);
       return true;
     },
     release:async userId=>{if(held.delete(userId)){runtime.paused.delete(userId);app.runtimes.pool.blocked.delete(userId);}},
     snapshot:async (userId,token,unchanged)=>{
       let record=await recordFor(userId);
       if(!record) record=await new RuntimeStore(app.data.pool,app.data.scope.instanceId,app.config.root).ensure(userId);
-      prepareDirectories(app.config.root,record,{isolated:process.getuid()===0});
+      prepareTransferDirectories(app.config.root,record,kinds);
       return spool.capture(record,token,async()=>{
         const files=await contentFiles(app,userId);
-        const hash=createHash('sha256').update(await directoryHash(app.config.root,record)).update(JSON.stringify(files)).digest('hex');
+        const hash=createHash('sha256').update(await directoryHash(app.config.root,record,kinds)).update(JSON.stringify(files)).digest('hex');
         return {hash,files};
       },unchanged);
     },
     send:async(userId,route,token,{archives,files},signal)=>{
       const address=targetOf({primary:route.replica},runtime.coordination.members);
-      for(const kind of ['home','workspace']) {
+      for(const kind of kinds) {
         app.config.generation?.assert();
         const query=new URLSearchParams({user:userId,kind,epoch:String(route.epoch),operationId:token});
         await sendArchive(new URL('/internal/replication/tree?'+query,address),archives[kind],{headers:nodeHeaders(runtime),limiter,signal});
@@ -114,7 +122,7 @@ export function attachReplication(app,runtime,control) {
   };
   app.config.generation.stopShard=stopShard;
   const received=new Map();
-  const publicationFor=async userId=>new ReplicaPublication(app.config.root,userId,await recordFor(userId),app.config.generation?.log);
+  const publicationFor=async userId=>new ReplicaPublication(app.config.root,userId,await recordFor(userId),app.config.generation?.log,kinds);
   const exclusive=async(userId,operation)=>{
     if(received.has(userId))throw new AppError('副本正在导入。',409);
     const work=runOwner(userId,operation);received.set(userId,work);
@@ -150,11 +158,12 @@ export function attachReplication(app,runtime,control) {
     async receive(req,json,caller,kind) {
       const q=new URL(req.url,'http://localhost').searchParams,userId=q.get('user');
       const check=()=>{app.config.generation?.assert();return authorizeReplica(app.data.pool,{userId,caller,receiver:runtime.nodeId,epoch:q.get('epoch'),token:q.get('operationId')});};
+      // 只接收本节点注册表里有的目录；各节点的 Agent 注册表必须一致。
+      if(kind==='tree' && !kinds.includes(q.get('kind')))throw new AppError('副本目录类型不在本节点的 Agent 注册表内。',400);
       await check();
       if(received.has(userId))throw new AppError('副本正在导入。',409);
       const work=runOwner(userId,async()=>{
-        const entry=app.runtimes.pool.entries.get(userId);
-        if(entry)await app.runtimes.pool.remove(entry);
+        for(const entry of app.runtimes.pool.entriesOf(userId))await app.runtimes.pool.remove(entry);
         const record=await recordFor(userId);if(!record)throw new AppError('运行环境映射缺失。',409);
         // Serializes filesystem publication with the CT001 switch transaction, including beforePublish.
         return transaction(app.data.pool,async db=>{
@@ -196,7 +205,9 @@ export function attachReplication(app,runtime,control) {
             for(const userId of await store.users(row.shard_id)) await runOwner(userId,async()=>{
               const publication=await publicationFor(userId);
               if(publication.batch)await publication.settle((await store.position(userId))?.transfer_token===publication.batch.token);
-              const missingHome=replicaHomeMissing(app.config.root,await recordFor(userId));
+              // 单 Agent 只看默认 home；多 Agent 按会话所属 Agent 的家园判断。
+              const record=await recordFor(userId);
+              const missingHome=app.runtimes?.agentHomes?.length ? missingHomeOf(app.config.root,record,kinds) : replicaHomeMissing(app.config.root,record);
               await store.recover(userId,row.epoch,{missingHome});
               app.sessions.invalidateOwner(userId);
             });

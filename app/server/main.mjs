@@ -22,7 +22,7 @@ import { MessageService } from "./modules/messages/index.mjs";
 import { createHttpService } from "./modules/http/index.mjs";
 import { ToolManager } from "./modules/tools/index.mjs";
 import { RunMaintenance } from "./modules/maintenance/index.mjs";
-import { loadAgentRegistry, assertMultiAgentCluster, knowledgeAgent } from "./modules/agents/registry.mjs";
+import { loadAgentRegistry, knowledgeAgent } from "./modules/agents/registry.mjs";
 import { ExecutionBoundary } from "./modules/agents/boundary.mjs";
 import { createFileTools } from "./modules/data/files.mjs";
 import { createUserFileTools } from "./modules/accounts/workspace.mjs";
@@ -41,8 +41,7 @@ import { openData } from "./modules/data/index.mjs";
 export async function startAgentServer({ config = loadServerConfig(), cli, log = console.log, dataFactory = openData, validationOnly = false, generation, externalHttp = false } = {}) {
   if (generation) config = { ...config, generation };
   // 单 Agent 沿用已选定的定义文件；多 Agent 从 project.json 装载并完整校验整个注册表。
-  const agentRegistry = loadAgentRegistry(config.root, { requested: config.multiAgent ? undefined : config.agentFile, clusterNodes: config.clusterNodes });
-  assertMultiAgentCluster(agentRegistry.isMulti, { clusterNodes: config.clusterNodes });
+  const agentRegistry = loadAgentRegistry(config.root, { requested: config.multiAgent ? undefined : config.agentFile });
   const multi = agentRegistry.isMulti;
   // 多 Agent 的会话归属、家园主人与 Hub 授权都记在 PostgreSQL；没有数据层就无法按 Agent 路由。
   if (multi && !config.data?.databaseUrl) throw new Error("多 Agent 需要 PostgreSQL 数据层，请配置 DATABASE_URL；或在 project.json 里只保留一个 agentDefinition。");

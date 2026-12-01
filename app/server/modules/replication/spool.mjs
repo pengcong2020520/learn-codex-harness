@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { assertRealPath } from '../runtimes/directories.mjs';
-import { exportTree, transferLimit } from '../sharding/transfer.mjs';
+import { exportTree, transferLimit, transferKinds } from '../sharding/transfer.mjs';
 
 export class ReplicationSpool {
-  constructor(root, { exporter = exportTree } = {}) {
-    this.root = root; this.exporter = exporter;
+  constructor(root, { exporter = exportTree, kinds = transferKinds() } = {}) {
+    this.root = root; this.exporter = exporter; this.kinds = kinds;
     this.directory = path.join(root, '.runs/replication-spool');
     fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
     assertRealPath(this.directory);
@@ -26,7 +26,7 @@ export class ReplicationSpool {
     const close = async () => { await fs.promises.rm(directory, { recursive: true, force: true }); };
     try {
       const archives = {};
-      for (const kind of ['home', 'workspace']) {
+      for (const kind of this.kinds) {
         const archive = this.exporter(this.root, record, kind, { maxBytes: transferLimit() });
         try {
           archives[kind] = path.join(directory, kind + '.tar');

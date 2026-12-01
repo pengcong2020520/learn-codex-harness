@@ -9,7 +9,7 @@ import { MessageService } from '../server/modules/messages/index.mjs';
 import { SessionService } from '../server/modules/sessions/index.mjs';
 import { AppError } from '../shared/errors.mjs';
 import { ReplicationStore, MISSING_SESSION_MESSAGE } from '../server/modules/replication/store.mjs';
-import { replicaHomeMissing } from '../server/modules/replication/index.mjs';
+import { replicaHomeMissing, missingHomeOf } from '../server/modules/replication/index.mjs';
 import { tempRoot } from './helpers.mjs';
 import { fixedAccounts, httpFixture, request, OWNER_A } from './accounts-fixture.mjs';
 
@@ -22,6 +22,33 @@ test('接管时只把 ENOENT 当作 home 缺失，权限错误不能伪装成数
   t.mock.method(fs, 'lstatSync', () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
   assert.throws(() => replicaHomeMissing(root, record), { code: 'EACCES' });
   t.mock.restoreAll();
+});
+
+test('多 Agent 接管：只有会话所属 Agent 的家园缺失才算丢失；新增 Agent 的空家园不牵连默认 Agent', t => {
+  const root = tempRoot(t), record = { user_id: OWNER_A, uid: 10001, codex_home: path.join(root, '.data/users', OWNER_A, 'codex') };
+  const kinds = ['home', 'workspace', 'agent:reviewer'];
+  fs.mkdirSync(record.codex_home, { recursive: true });
+  let missing = missingHomeOf(root, record, kinds);
+  // 默认 Agent 的会话 agent_id 为空（单 Agent 与旧会话）或为默认 id（不在家园清单里），都看 home。
+  for (const agent_id of [null, 'writing-assistant']) assert.equal(missing({ agent_id }), false);
+  assert.equal(missing({ agent_id: 'reviewer' }), true, 'reviewer 家园尚未复制');
+  fs.mkdirSync(path.join(root, '.data/users', OWNER_A, 'agents/reviewer/codex'), { recursive: true });
+  assert.equal(missingHomeOf(root, record, kinds)({ agent_id: 'reviewer' }), false);
+  fs.rmSync(record.codex_home, { recursive: true });
+  missing = missingHomeOf(root, record, kinds);
+  assert.equal(missing({ agent_id: null }), true); assert.equal(missing({ agent_id: 'reviewer' }), false);
+  assert.equal(missingHomeOf(root, undefined, kinds)({ agent_id: 'reviewer' }), true, '没有运行环境映射时全部按缺失');
+  // 单 Agent：清单只有 home 与 workspace，判断与 replicaHomeMissing 相同。
+  assert.equal(missingHomeOf(root, record)({ agent_id: null }), replicaHomeMissing(root, record));
+});
+
+test('接管事务按会话判断家园缺失：只标记缺失 Agent 的会话', async () => {
+  const queries = [], db = { async query(sql, args) {
+    queries.push([sql, args]);
+    return { rows: sql.startsWith('SELECT c.*') ? ['writing', 'review'].map(id => ({ id, agent_id: id === 'review' ? 'reviewer' : null, epoch: '2', replication_epoch: '1', previous_primary: 'node-a', replicated_at: new Date(), last_completed_sequence: '1', last_task_sequence: '1' })) : [], rowCount: 1 };
+  }, release() {} };
+  await new ReplicationStore({ connect: async () => db }, 'instance').recover('bob', 2, { missingHome: row => row.agent_id === 'reviewer' });
+  assert.deepEqual(queries.filter(([sql]) => sql.includes('replica_missing=true')).map(([, args]) => args[2]), ['review']);
 });
 
 test('缺失 home 的接管事务持久标记会话，等待任务改待核对，写失败回滚', async () => {

@@ -2,8 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { AgentDefinition } from "./index.mjs";
 import { readAgentSelection, selectAgentFile } from "./selection.mjs";
-import { assertMultiAgentCluster } from "./multi-gate.mjs";
-export { MULTI_CLUSTER_ERROR, assertMultiAgentCluster, hasMultiAgentSelection } from "./multi-gate.mjs";
+export { hasMultiAgentSelection } from "./multi-gate.mjs";
 
 const defaultConfigFile = "config/runtime/project.json";
 const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
@@ -59,7 +58,7 @@ export function knowledgeAgent(registry, kbId) {
   return (found || registry.defaultAgent).definition.agent.id;
 }
 
-export function loadAgentRegistry(root, { requested, clusterNodes, projectFile } = {}) {
+export function loadAgentRegistry(root, { requested, projectFile } = {}) {
   const configFile = projectFile ? path.relative(root, path.resolve(root, projectFile)) : defaultConfigFile;
   // 环境选择仍沿用旧选择器，优先级高于 project.json 的多 Agent 声明。
   if (requested?.trim()) {
@@ -119,7 +118,5 @@ export function loadAgentRegistry(root, { requested, clusterNodes, projectFile }
       throw new Error(`${configFile} 中 Agent ${entry.id} 与 Agent ${prior.id} 对知识库 ${kbId} 的 sourceRoot/wikiRoot 绑定不同，请统一绑定或使用不同 kbId。`);
     if (!prior) knowledge.set(kbId, { id: entry.id, binding });
   }
-  const registry = Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries] });
-  assertMultiAgentCluster(registry.isMulti, { clusterNodes });
-  return registry;
+  return Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries] });
 }

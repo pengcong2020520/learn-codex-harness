@@ -27,6 +27,10 @@ test('PG: account column grants, operation term/expiry/roles, and both routing w
   await assert.rejects(asNode(db=>db.query('UPDATE agent_data.auth_sessions SET token_hash=token_hash WHERE id=$1',[session])),{code:'42501'});
   const hash='b'.repeat(64);await asNode(db=>db.query("INSERT INTO agent_data.agent_versions(instance_id,hash,descriptor) VALUES($1,$2,'{}')",[instance,hash]));
   await assert.rejects(asNode(db=>db.query('UPDATE agent_data.agent_versions SET descriptor=descriptor WHERE instance_id=$1',[instance])),{code:'42501'});
+  // 家园主人：节点只能首次写入，不能改写或删除。
+  await asNode(db=>db.query("INSERT INTO agent_data.agent_home_owner(instance_id,agent_id) VALUES($1,'writing-assistant')",[instance]));
+  await assert.rejects(asNode(db=>db.query("UPDATE agent_data.agent_home_owner SET agent_id='reviewer' WHERE instance_id=$1",[instance])),{code:'42501'});
+  await assert.rejects(asNode(db=>db.query('DELETE FROM agent_data.agent_home_owner WHERE instance_id=$1',[instance])),{code:'42501'});
   const term=String(BigInt((await admin.query('SELECT term FROM agent_data.cluster_term WHERE id=1')).rows[0].term)+1n);
   let route={shardId:'0',primary:'node-a',epoch:5}, published=false;
   const cache={routeOf:()=>route,refresh:async()=>{}};

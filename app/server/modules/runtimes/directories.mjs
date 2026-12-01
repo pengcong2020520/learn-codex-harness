@@ -52,14 +52,20 @@ export function prepareDirectories(root, record, { isolated, workspace = path.jo
   return paths;
 }
 const AGENT_ID = /^(?:[a-zA-Z][a-zA-Z0-9_-]{0,63}|[a-z0-9-]{2,32})$/;
+// 非默认 Agent 的 CODEX_HOME；集群迁移与副本也按这个路径传输。
+export function agentHome(root, userId, agentId) {
+  if (!/^[a-f0-9-]{36}$/.test(userId)) throw new Error('无效 owner。');
+  if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new Error('无效 Agent id。');
+  return path.join(root, '.data/users', userId, 'agents', agentId, 'codex');
+}
 // 多 Agent 的"家园"：默认 Agent 继续用上面的用户目录；其他 Agent 各有自己的 CODEX_HOME、工作区和运行日志。
 // 系统账号仍按用户（同一用户的 Agent 共用 uid），Agent 之间靠目录与服务端工具隔离。
 export function prepareAgentDirectories(root, record, agentId, options) {
-  if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new Error('无效 Agent id。');
+  const codexHome = agentHome(root, record.user_id, agentId);
   const base = prepareDirectories(root, record, options);
   const homes = path.join(root, '.data/users', record.user_id, 'agents');
   traversal(homes, options.isolated); traversal(path.join(homes, agentId), options.isolated);
-  const paths = { codexHome: path.join(homes, agentId, 'codex'), workspaceDir: path.join(base.workspaceDir, 'agents', agentId),
+  const paths = { codexHome, workspaceDir: path.join(base.workspaceDir, 'agents', agentId),
     runsDir: path.join(base.runsDir, 'agents', agentId) };
   for (const target of [path.join(base.workspaceDir, 'agents'), path.join(base.runsDir, 'agents'), ...Object.values(paths)]) {
     directory(target); assertRealPath(target);

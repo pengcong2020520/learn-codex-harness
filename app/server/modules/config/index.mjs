@@ -8,7 +8,7 @@ import { budgetConfig } from "../usage/config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { selectAgentFile, selectDefaultAgentFile } from "../agents/selection.mjs";
-import { hasMultiAgentSelection, assertMultiAgentCluster } from "../agents/multi-gate.mjs";
+import { hasMultiAgentSelection } from "../agents/multi-gate.mjs";
 import { parseEnv } from "node:util";
 import { PROJECT_ROOT } from "../../../shared/paths.mjs";
 import { buildRestrictedLaunch } from "../codex/launch.mjs";
@@ -83,9 +83,8 @@ export function loadServerConfig(root = PROJECT_ROOT, inherited = process.env) {
   const environment = loadEnvironment(root, inherited);
   const origins = allowedOrigins(environment);
   const nodes = clusterNodes(environment);
-  // 多 Agent 的完整校验在服务启动时进行（需要 ajv）；这里只判断写法并在建立连接前拦下多节点集群。
+  // 多 Agent 的完整校验在服务启动时进行（需要 ajv）；这里只判断写法。
   const multiAgent = !environment.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(root);
-  assertMultiAgentCluster(multiAgent, { clusterNodes: nodes });
   const rateLimit = replicationRateLimit(environment);
   const port = Number(environment.AGENT_PORT || 4340);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("AGENT_PORT 必须是 1 到 65535 的整数。");

@@ -103,3 +103,45 @@ test('发布固定边界内容清单：发送期间新增内容不阻塞旧快�
   assert.equal(value('home'),'new');assert.equal(value('blob'),'new');
  } finally {await api.close();}
 });
+
+test('多 Agent：发布要求每个 Agent 家园都已暂存，提交后按目录清理旧副本',async t=>{
+ const root=tempRoot(t),p=new ReplicaPublication(root,'user',{},console.warn,['home','workspace','agent:reviewer']);
+ p.start('token');
+ const add=kind=>{
+  const target=path.join(root,kind.replace(':','-')),stage=target+'-stage';
+  for(const [dir,value] of [[target,'old'],[stage,'new']]){fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'value'),value);}
+  p.add({kind,target,stage});return target;
+ };
+ add('home');add('workspace');
+ assert.throws(()=>p.publish([]),/不完整/,'缺少 Agent 家园时不移动任何旧副本');
+ const reviewer=add('agent:reviewer');p.publish([]);
+ assert.equal(fs.readFileSync(path.join(reviewer,'value'),'utf8'),'new');
+ const backups=p.batch.entries.map(e=>e.previous);await p.settle(true);
+ for(const name of backups)assert.equal(fs.existsSync(name),false);
+});
+test('hash 子进程：Agent 家园与 home 一样跳过顶层 tmp/',async t=>{
+ const {spawnSync}=await import('node:child_process');
+ const {fileURLToPath}=await import('node:url');
+ const root=path.join(tempRoot(t),'agent-home'),worker=fileURLToPath(new URL('../server/modules/replication/hash-worker.mjs',import.meta.url));
+ fs.mkdirSync(path.join(root,'tmp'),{recursive:true});fs.writeFileSync(path.join(root,'value'),'same');
+ const run=kind=>spawnSync(process.execPath,[worker,root,kind,'1024'],{encoding:'utf8'});
+ const before=run('agent:reviewer');assert.equal(before.status,0,before.stderr);
+ fs.writeFileSync(path.join(root,'tmp/scratch'),'changes every start');
+ assert.equal(run('agent:reviewer').stdout,before.stdout);
+ assert.notEqual(run('workspace').stdout,before.stdout,'workspace 不跳过 tmp/');
+});
+test('副本接收只认本节点注册表里的 Agent 家园：其他目录类型在授权之前拒绝',async t=>{
+ const {attachReplication}=await import('../server/modules/replication/index.mjs');
+ let queries=0;
+ const db={release(){},async query(){queries++;return {rows:[]};}};
+ const app={config:{root:tempRoot(t),generation:{assert(){}}},runtimes:{agentHomes:['reviewer']},data:{pool:{query:db.query,connect:async()=>db},scope:{instanceId:'test'},jobs:{patch:async()=>{}}},close:async()=>{}};
+ const api=attachReplication(app,{nodeId:'node-b'},{});
+ try {
+  const request=kind=>({url:`/internal/replication/tree?user=user&epoch=1&operationId=token&kind=${encodeURIComponent(kind)}`});
+  for(const kind of ['agent:unknown','agent:../x','other'])
+   await assert.rejects(api.receive(request(kind),()=>{},'node-a','tree'),{status:400},kind);
+  assert.equal(queries,0);
+  // 注册表里有的类型进入副本授权（这里没有复制操作单，拒绝为 REPLICA_AUTH）。
+  await assert.rejects(api.receive(request('agent:reviewer'),()=>{},'node-a','tree'),{code:'REPLICA_AUTH'});
+ } finally {await api.close();}
+});

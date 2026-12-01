@@ -21,7 +21,7 @@
 - 同一个 `kbId` 在不同 Agent 中的 `sourceRoot`、`wikiRoot` 必须相同，它们共用同一个知识库；
 - 默认 Agent 的资料源、产物目录与任何知识库目录都不能覆盖 `agents/`。
 
-`schemaVersion` 1.0–1.2 的 Agent 只开放对话出口。多 Agent 需要 PostgreSQL 数据层，暂不支持打开集群。
+`schemaVersion` 1.0–1.2 的 Agent 只开放对话出口。多 Agent 需要 PostgreSQL 数据层。
 
 ## 家园与路径
 
@@ -38,6 +38,8 @@
 文件工具仍以用户工作区为根，非默认 Agent 声明的资料源、产物目录和工作流写入范围会自动加上 `agents/<id>/` 前缀。例如 `outputs` 实际是 `agents/reviewer/outputs`，角色说明里给模型看的也是加了前缀的路径。所以一个 Agent 写不到另一个 Agent 的产物目录。知识库不加前缀，按 Hub 规则共用；Agent 挂载了某个知识库，就能读它的原文。
 
 每个家园只安装该 Agent 白名单里的 Skill，以及 Hub 允许这个用户使用的个人 Skill。
+
+打开集群后，迁移用户和副本复制都会带上每个 Agent 的 `CODEX_HOME`（与默认 Agent 一样跳过 `tmp/`），Agent 的工作区随用户工作区一起复制。各节点必须使用同一份 `project.json` 和 Agent 定义，服务不比对定义内容，只拒绝接收自己注册表里没有的 Agent 家园。改动 Agent 列表后，所有节点一起重启。
 
 ## 接口
 
