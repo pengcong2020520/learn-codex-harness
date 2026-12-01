@@ -3,7 +3,7 @@ import { identity } from "../server/modules/data/database.mjs";
 import { userWorkspace } from "../server/modules/accounts/workspace.mjs";
 import path from "node:path";
 import { loadEnvironment } from "../server/modules/config/index.mjs";
-import { selectAgentFile } from "../server/modules/agents/selection.mjs";
+import { selectDefaultAgentFile } from "../server/modules/agents/selection.mjs";
 import { validateDefinition } from "../server/modules/agents/schema.mjs";
 import {
   resourcePath,
@@ -25,7 +25,7 @@ function directory(target) {
 }
 try {
   const env = loadEnvironment(),
-    file = selectAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION),
+    file = selectDefaultAgentFile(PROJECT_ROOT, env.AGENT_DEFINITION),
     d = validateDefinition(JSON.parse(fs.readFileSync(file)));
   const workspace = path.resolve(path.dirname(file), d.bindings.workspaceDir);
   const roots = [

@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "1.3",
+  "agent": {
+    "id": "gamma",
+    "name": "gamma 助手",
+    "version": "1.0.0",
+    "description": "用于验证多 Agent 注册表。",
+    "instructions": "role.md",
+    "exits": {
+      "chat": true,
+      "post": false
+    },
+    "delegates": [],
+    "skills": [],
+    "tools": {
+      "allow": [
+        "list_files",
+        "read_file"
+      ]
+    },
+    "dataBindings": [],
+    "executionRef": "restricted-local",
+    "memory": {
+      "use": false,
+      "contribute": false
+    },
+    "outputs": {
+      "directory": "outputs/gamma",
+      "formats": [
+        "md"
+      ],
+      "writeMode": "create-only",
+      "requiredChecks": [
+        "file-exists"
+      ]
+    }
+  },
+  "bindings": {
+    "workspaceDir": "../../../../workspace",
+    "sources": {},
+    "knowledgeBases": {
+      "shared": {
+        "sourceRoot": "knowledge/shared/source",
+        "wikiRoot": "knowledge/shared/wiki"
+      }
+    },
+    "executions": {
+      "restricted-local": {
+        "sandbox": "read-only",
+        "approvalPolicy": "never",
+        "nativeShell": false,
+        "nativeFileWrite": false
+      }
+    }
+  }
+}

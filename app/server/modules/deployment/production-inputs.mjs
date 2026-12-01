@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { loadModelRegistry } from '../gateway/index.mjs';
-import { selectAgentFile } from '../agents/selection.mjs';
+import { selectDefaultAgentFile } from '../agents/selection.mjs';
 import { archiveFiles, backupName } from '../../../scripts/backup-lib.mjs';
 import { checkAgent } from '../../../scripts/agent-check.mjs';
 
@@ -35,7 +35,7 @@ function latestBackup(root, now) {
 }
 
 function agentReady(root, env) {
-  try { return !checkAgent(selectAgentFile(root, env.AGENT_DEFINITION), { root }).some(row => row.level === 'error'); }
+  try { return !checkAgent(selectDefaultAgentFile(root, env.AGENT_DEFINITION), { root }).some(row => row.level === 'error'); }
   catch { return false; }
 }
 function readRegistry(root) {

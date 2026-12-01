@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
+import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
 import { validateDefinition } from '../server/modules/agents/schema.mjs';
 import { roleProblems, skillProblems } from '../server/modules/agents/ontology.mjs';
 import { validateUi } from '../server/modules/agents/ui.mjs';
@@ -33,6 +34,12 @@ function resourceFile(directory, relative) {
 }
 
 export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
+  if (path.basename(requested || '') === 'project.json') {
+    try {
+      const project = JSON.parse(fs.readFileSync(path.resolve(root, requested), 'utf8'));
+      if (project && Object.hasOwn(project, 'agentDefinitions')) return checkAgentProject(project, { root, projectFile: requested });
+    } catch { /* 单个 Agent 的旧检查路径仍按原格式报告不可读文件。 */ }
+  }
   const rows = [], file = path.resolve(root, requested || ''), directory = path.dirname(file);
   const label = path.relative(root, file) || 'agent.json';
   const add = (level, field, detail, fix) => rows.push({ id: `agent-${rows.length}`, level, title: `${label} · ${field}`, detail, fix });
@@ -117,6 +124,23 @@ export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
   try { new AgentDefinition(root, file); }
   catch {
     if (!rows.some(row => row.level === 'error')) add('error', 'agent / bindings', 'AgentDefinition 装配校验失败。', '对照 README「做你自己的 Agent」核对绑定、资源路径、工具与写入范围、Skill 依赖和工作流定义。');
+  }
+  return rows;
+}
+
+export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 'config/runtime/project.json' } = {}) {
+  const rows = [];
+  for (const [index, requested] of (Array.isArray(project.agentDefinitions) ? project.agentDefinitions : []).entries()) {
+    if (typeof requested !== 'string' || !requested.trim()) continue;
+    let id = `第 ${index + 1} 项`;
+    try { id = JSON.parse(fs.readFileSync(path.resolve(root, requested), 'utf8')).agent?.id || id; }
+    catch { /* 文件错误由 checkAgent 定位。 */ }
+    rows.push(...checkAgent(requested, { root }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
+  }
+  try { loadAgentRegistry(root, { projectFile }); }
+  catch (error) {
+    rows.push({ id: `registry-${rows.length}`, level: 'error', title: `${projectFile} · 注册表`,
+      detail: error.message, fix: '按错误提示修正 project.json 或对应 Agent 定义，再运行 agent:check。' });
   }
   return rows;
 }

@@ -1,0 +1,9 @@
+{
+  "agentDefinitions": [
+    "tests/fixtures/registry/alpha/agent.json",
+    "tests/fixtures/registry/beta/agent.json",
+    "tests/fixtures/registry/gamma/agent.json",
+    "agents/studio/agent.json"
+  ],
+  "defaultAgent": "alpha"
+}

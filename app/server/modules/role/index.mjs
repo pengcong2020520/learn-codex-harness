@@ -2,9 +2,9 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import path from "node:path";
-import { selectAgentFile } from "../agents/selection.mjs";
+import { selectDefaultAgentFile } from "../agents/selection.mjs";
 function defaultRole() {
-  const definitionFile = selectAgentFile(fileURLToPath(new URL("../../../", import.meta.url)));
+  const definitionFile = selectDefaultAgentFile(fileURLToPath(new URL("../../../", import.meta.url)));
   return path.resolve(path.dirname(definitionFile), JSON.parse(fs.readFileSync(definitionFile)).agent.instructions);
 }
 export function loadRole(file = defaultRole()) {
