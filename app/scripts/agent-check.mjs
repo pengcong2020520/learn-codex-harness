@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
 import { validateDefinition } from '../server/modules/agents/schema.mjs';
+import { roleProblems, skillProblems } from '../server/modules/agents/ontology.mjs';
 import { validateUi } from '../server/modules/agents/ui.mjs';
 import { loadRole } from '../server/modules/role/index.mjs';
 import { loadModelRegistry } from '../server/modules/gateway/index.mjs';
@@ -54,6 +55,11 @@ export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
     return rows;
   }
   const { agent, bindings } = definition;
+  const ontology = definition.schemaVersion === '1.3';
+  if (!ontology) for (const field of ['identity', 'exits', 'delegates']) {
+    if (Object.hasOwn(agent, field)) add('error', `agent.${field}`, `${field} 需要 schemaVersion 1.3。`, '将 schemaVersion 设为 1.3，或删除该字段。');
+  }
+  if (agent.delegates?.includes(agent.id)) add('error', 'agent.delegates', 'delegates 不能包含 Agent 自己的 id。', '从 delegates 中移除自己的 agent.id。');
   try { validateUi(directory, agent.ui, path.resolve(directory, bindings.workspaceDir)); }
   catch { add('error', 'agent.ui.entry', '前端入口不存在、路径不安全、类型不支持、超过 2 MiB 或与工作区重叠。', '在 Agent 包的 ui/ 内提供独立普通静态文件，移除符号链接和硬链接，并把工作区放在 ui/ 之外。'); }
   if (!agent.description) add('warning', 'agent.description', '缺少 Agent 简介。', '补一句话说明，网页首页会显示');
@@ -62,18 +68,27 @@ export function checkAgent(requested, { root = PROJECT_ROOT } = {}) {
   try {
     const role = loadRole(resourceFile(directory, agent.instructions));
     if (role === PLACEHOLDER_ROLE.trim()) add('warning', 'agent.instructions', '角色仍是占位文字。', '编辑角色文件，填写服务对象、任务范围和交付要求。');
+    if (ontology) for (const problem of roleProblems(role)) add('error', 'agent.instructions', problem,
+      "在 role.md 写'## 立场'（为谁服务、坚持什么、不做什么）和'## 规程'（做事的固定步骤与交付要求）两节，并填写正文。");
   } catch { add('error', 'agent.instructions', '角色文件不存在、为空或不是有效的独立文本文件。', '在 Agent 包内创建非空角色文件，并修正 instructions 的相对路径。'); }
   const available = new Set();
   for (const skill of agent.skills) {
     const field = `bindings.skills.${skill.id}.path`, binding = bindings.skills?.[skill.id];
+    if (!binding) {
+      add(ontology && !skill.required ? 'warning' : 'error', field, 'Skill 文件不存在或路径无效。', '在绑定路径创建 SKILL.md 普通文件，并同时核对 agent.skills 与 bindings.skills。');
+      continue;
+    }
     try {
-      if (!binding || path.basename(binding.path) !== 'SKILL.md') throw new Error();
-      const base = definition.schemaVersion === '1.2' ? directory : path.resolve(directory, bindings.workspaceDir);
+      if (path.basename(binding.path) !== 'SKILL.md') throw new Error();
+      const base = ['1.2', '1.3'].includes(definition.schemaVersion) ? directory : path.resolve(directory, bindings.workspaceDir);
       const skillFile = resourceFile(base, binding.path);
-      if (!hasSkillMetadata(fs.readFileSync(skillFile, 'utf8'))) {
+      const skillText = fs.readFileSync(skillFile, 'utf8');
+      if (!hasSkillMetadata(skillText)) {
         add('error', `${field} · SKILL.md frontmatter`, 'Skill 缺少名称或描述。', '在 SKILL.md 开头的 --- frontmatter 中填写非空 name 和 description。');
       } else available.add(skill.id);
-    } catch { add('error', field, 'Skill 文件不存在或路径无效。', '在绑定路径创建 SKILL.md 普通文件，并同时核对 agent.skills 与 bindings.skills。'); }
+      if (ontology) for (const problem of skillProblems(skillText)) add('error', field, problem,
+        '在 SKILL.md 写 ## 触发条件、## 执行步骤、## 正反例、## 验收清单四节及各节正文；正文至少 500 个非空白字符（不计 frontmatter、HTML 注释与空白），清除 TODO 与待补充标记。');
+    } catch (error) { add(ontology && !skill.required && error.code === 'ENOENT' ? 'warning' : 'error', field, 'Skill 文件不存在或路径无效。', '在绑定路径创建 SKILL.md 普通文件，并同时核对 agent.skills 与 bindings.skills。'); }
   }
   let router;
   try {

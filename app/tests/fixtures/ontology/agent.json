@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "1.3",
+  "agent": {
+    "id": "reviewer",
+    "name": "内容审阅助手",
+    "version": "1.0.0",
+    "description": "核对文稿的事实依据与表达清晰度。",
+    "instructions": "role.md",
+    "identity": { "emoji": "📝", "color": "#346789" },
+    "exits": { "chat": true, "post": false },
+    "delegates": ["researcher"],
+    "skills": [
+      { "id": "fact-review", "required": true },
+      { "id": "clarity-review", "required": true }
+    ],
+    "tools": { "allow": ["list_files", "read_file", "write_file", "skill_read"] },
+    "dataBindings": [],
+    "executionRef": "restricted-local",
+    "memory": { "use": false, "contribute": false },
+    "outputs": { "directory": "outputs", "formats": ["md"], "writeMode": "create-only", "requiredChecks": ["file-exists"] },
+    "workflows": [
+      { "id": "review", "label": "审阅文稿", "skill": "fact-review", "checks": ["file-exists"] }
+    ]
+  },
+  "bindings": {
+    "workspaceDir": "workspace",
+    "skills": {
+      "fact-review": { "path": "skills/fact-review/SKILL.md" },
+      "clarity-review": { "path": "skills/clarity-review/SKILL.md" }
+    },
+    "sources": {},
+    "executions": {
+      "restricted-local": { "sandbox": "read-only", "approvalPolicy": "never", "nativeShell": false, "nativeFileWrite": false }
+    }
+  }
+}

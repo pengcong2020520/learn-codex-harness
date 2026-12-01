@@ -54,7 +54,7 @@ examples/writing-assistant/                      workspace/（bindings.workspace
 
 ### 3.1 Agent 包
 
-一个 Agent 一个目录 `agents/<id>/`，`config/runtime/project.json` 指向其中的 `agent.json`。定义使用 `schemaVersion: "1.2"`，也兼容 `1.1`。
+一个 Agent 一个目录 `agents/<id>/`，`config/runtime/project.json` 指向其中的 `agent.json`。定义使用 `schemaVersion: "1.2"` 或 `"1.3"`，也兼容 `1.1`；1.3 增加身份、出口、委派与本体检查。
 
 - 角色、Skill 路径都相对 Agent 包；`trustedFile` 的检查（不能出包、不能是符号链接）同样适用于 Skill。
 - `examples/` 包含"Agent 包"与"workspace 模板"两部分；`npm run agent:init` 根据 Agent 包创建 workspace 目录骨架。
