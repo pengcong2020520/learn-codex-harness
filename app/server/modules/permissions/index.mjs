@@ -1,4 +1,6 @@
 import { uploadInfo } from "../../../shared/uploads.mjs";
+import { UPLOADS_DIR, DRAFTS_DIR } from "../../../shared/workspace.mjs";
+import { scopedPath } from "../data/paths.mjs";
 import { effectiveKnowledgeMounts } from '../knowledge/mounts.mjs';
 import { can } from '../hub/policy.mjs';
 import { runIdentity, currentIdentity } from '../accounts/context.mjs';
@@ -94,7 +96,7 @@ export class PermissionGate {
     if (!['read','create','list','update','index','tool.call','upload','draft'].includes(action)) denied();
     if (action === 'upload') {
       if (context.kind !== 'user') denied();
-      try { uploadInfo(target.path); } catch { denied(); }
+      try { uploadInfo(target.path, scopedPath(this.agent.pathPrefix, UPLOADS_DIR)); } catch { denied(); }
     }
     if (target.ownerId && (!target.kbId || !this.permissionHub)) can({ id: context.ownerId }, 'read', { type: 'personal', owner_id: target.ownerId });
     if (context.kind === 'media' && !((action === 'create' && target.path === context.path) || (action === 'tool.call' && target.name === 'generate_video'))) denied();
@@ -103,7 +105,7 @@ export class PermissionGate {
     if (typeof target.path === 'string') {
       const locator = target.path;
       if (action === 'draft' && context.kind !== 'user') denied();
-      if (action === 'create' && covers('inputs/drafts', locator)) denied();
+      if (action === 'create' && covers(scopedPath(this.agent.pathPrefix, DRAFTS_DIR), locator)) denied();
       if (locator.split('/').includes('..') || locator.includes('\\') || locator.startsWith('/')) denied();
       for (const [kbId, binding] of Object.entries(this.bindings())) {
         if (covers(binding.wikiRoot, locator)) denied();

@@ -5,6 +5,8 @@ import { userWorkspace } from "../accounts/workspace.mjs";
 import { validateEffort } from "../gateway/router.mjs";
 import { randomUUID } from "node:crypto";
 import { AppError, requireId, requireText } from "../../../shared/errors.mjs";
+import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
+import { scopedPath } from "../data/paths.mjs";
 import { cancellable, executing, terminal } from "../data/jobs.mjs";
 import { checksPassed, runChecks, stepOf } from "../workflows/index.mjs";
 
@@ -149,7 +151,7 @@ export class MessageService {
   }
   readAttachments(paths, principal) {
     if (paths === undefined || (Array.isArray(paths) && !paths.length)) return Promise.resolve([]);
-    const read = () => readAttachments(paths, this.files);
+    const read = () => readAttachments(paths, this.files, scopedPath(this.config.agent?.pathPrefix, UPLOADS_DIR));
     return this.gate ? this.gate.run(principal || this.gate.user(), read) : read();
   }
   // 旧字段 knowledge: { kbId, operation: "update" } 等价于 knowledge-maintain，兼容一个版本。

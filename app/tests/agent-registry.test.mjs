@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadAgentRegistry, knowledgeAgent } from '../server/modules/agents/registry.mjs';
+import { loadAgentRegistry, knowledgeAgent, NON_DEFAULT_UI } from '../server/modules/agents/registry.mjs';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
 import { selectAgentFile, selectDefaultAgentFile } from '../server/modules/agents/selection.mjs';
 import { loadServerConfig } from '../server/modules/config/index.mjs';
@@ -88,6 +88,18 @@ test('合格注册表保持声明顺序、默认项与 1.2 有效出口，且不
   assert.equal(registry.get('writing-assistant').definition.exits.post, true);
   const checks = checkAgent('config/runtime/project.json', { root });
   assert.equal(checks.filter(row => row.level === 'error').length, 0, formatAgentChecks(checks));
+});
+
+test('非默认 Agent 声明自带前端：装载照常，注册表与 agent:check 给出“使用通用对话页”的警告', t => {
+  const root = projectRoot(t), ui = path.join(root, 'tests/fixtures/registry/beta/ui');
+  fs.mkdirSync(ui); fs.writeFileSync(path.join(ui, 'index.html'), '<!doctype html><title>Beta</title>');
+  changeAgent(root, 'beta', value => { value.agent.ui = { entry: 'ui/index.html', title: 'Beta' }; });
+  const registry = loadAgentRegistry(root);
+  assert.ok(registry.get('beta').definition.warnings.includes(NON_DEFAULT_UI));
+  assert.ok(!registry.get('alpha').definition.warnings.includes(NON_DEFAULT_UI));
+  const rows = checkAgent('config/runtime/project.json', { root });
+  assert.equal(rows.filter(row => row.level === 'error').length, 0, formatAgentChecks(rows));
+  assert.ok(rows.some(row => row.level === 'warning' && row.title === 'Agent beta · agent.ui' && row.detail === NON_DEFAULT_UI));
 });
 
 test('配置字段、数量、默认项、重复 id 和缺失路径逐项报错', t => {

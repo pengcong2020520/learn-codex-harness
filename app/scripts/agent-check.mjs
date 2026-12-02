@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AgentDefinition } from '../server/modules/agents/index.mjs';
-import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
+import { loadAgentRegistry, NON_DEFAULT_UI } from '../server/modules/agents/registry.mjs';
 import { PROJECT_FILE } from '../server/modules/agents/selection.mjs';
 import { validateDefinition } from '../server/modules/agents/schema.mjs';
 import { roleProblems, skillProblems } from '../server/modules/agents/ontology.mjs';
@@ -139,8 +139,12 @@ export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 
     catch { /* 文件错误由 checkAgent 定位。 */ }
     rows.push(...checkAgent(requested, { root, project: false }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
   }
-  try { loadAgentRegistry(root, { projectFile }); }
-  catch (error) {
+  try {
+    const registry = loadAgentRegistry(root, { projectFile });
+    for (const { id, definition } of registry.list()) if (definition.warnings.includes(NON_DEFAULT_UI))
+      rows.push({ id: `ui-${id}`, level: 'warning', title: `Agent ${id} · agent.ui`, detail: NON_DEFAULT_UI,
+        fix: '需要自带前端时把它设为 defaultAgent；否则可删除 agent.ui。' });
+  } catch (error) {
     rows.push({ id: `registry-${rows.length}`, level: 'error', title: `${projectFile} · 注册表`,
       detail: error.message, fix: '按错误提示修正 project.json 或对应 Agent 定义，再运行 agent:check。' });
   }

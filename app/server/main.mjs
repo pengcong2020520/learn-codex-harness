@@ -25,6 +25,7 @@ import { RunMaintenance } from "./modules/maintenance/index.mjs";
 import { loadAgentRegistry, knowledgeAgent } from "./modules/agents/registry.mjs";
 import { ExecutionBoundary } from "./modules/agents/boundary.mjs";
 import { createFileTools } from "./modules/data/files.mjs";
+import { DRAFTS_DIR } from "../shared/workspace.mjs";
 import { createUserFileTools } from "./modules/accounts/workspace.mjs";
 import path from 'node:path';
 import { PermissionGate } from './modules/permissions/index.mjs';
@@ -89,6 +90,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     // 多 Agent 时文件与资源的资料范围按调用时的 Agent 取；运行环境装配好之前只有默认 Agent。
     let currentAgent = () => baseAgent;
     const fileOptions = { workspaceDir: runtime.workspaceDir, sources: agent.sources, outputs: agent.outputs,
+      scope: relative => currentAgent().scope(relative),
       assertCurrent: () => { generation?.assert(); currentAgent().assertCurrent(); } };
     if (multi) Object.defineProperties(fileOptions, { sources: { get: () => currentAgent().sources, enumerable: true }, outputs: { get: () => currentAgent().outputs, enumerable: true } });
     const localFiles = (data.scope ? createUserFileTools : createFileTools)(config.root, fileOptions);
@@ -106,7 +108,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
       ] }) : null;
     const gate = data.scope ? new PermissionGate({ scope: data.scope, agent, permissionHub }) : null;
     lifecycle.defer(() => gate?.close());
-    const resources = data.resources?.({ files: localFiles, sources: agent.sources, outputs: agent.outputs, ...(multi ? { policy: fileOptions } : {}), gate });
+    const resources = data.resources?.({ files: localFiles, sources: agent.sources, outputs: agent.outputs, pathScope: fileOptions.scope, ...(multi ? { policy: fileOptions } : {}), gate });
     const rag = gate ? await createRag(config.rag, path.join(config.root, '.data/knowledge/bm25'), usage) : null;
     const knowledge = gate ? await runOwner(identity(config.root).ownerId, () => new KnowledgeService(data.pool, data.scope, { agent, agents: definitions, gate, resources, rag, redact, sharding: config.sharding }).open()) : null;
     if (config.sharding) attachKnowledge({ accounts, knowledge, resources, permissionHub, gate }, config.sharding);
@@ -116,7 +118,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
       design_path(args) { gate.check('read', { path: args.path }); return localFiles.design_path(args); },
       write_design_report(args) { gate.check('create', { path: args.path }); return localFiles.write_design_report(args); },
       ...Object.fromEntries(['list_files','read_file','write_file','read_preview','write_upload','read_upload','write_draft','read_draft'].map(name => [name, async args => {
-        if (name.endsWith('_draft')) args = { ...args, path: `inputs/drafts/${args.name}` };
+        if (name.endsWith('_draft')) args = { ...args, path: `${currentAgent().scope(DRAFTS_DIR)}/${args.name}` };
         const action = name === 'write_draft' ? 'draft' : name === 'read_draft' ? 'read' : name === 'write_upload' ? 'upload' : name === 'list_files' ? 'list' : ['read_file', 'read_preview', 'read_upload'].includes(name) ? 'read' : 'create';
         gate?.check(action, { path: args.path || '' });
         if (knowledge?.wikiPath(args.path || '')) throw new Error('Wiki 生效内容请使用 kb_read / kb_submit_revision；普通文件写入不产生生效知识。');

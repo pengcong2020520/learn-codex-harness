@@ -27,7 +27,12 @@ function installOntologyAgent(root, id, change = () => {}) {
   fs.writeFileSync(file, JSON.stringify(definition));
 }
 function installReviewer(root) {
-  installOntologyAgent(root, 'reviewer');
+  // reviewer 能读自己的 inputs 与 outputs：用来核对上传、草稿、产物根与预览都换算到 agents/reviewer/ 下。
+  installOntologyAgent(root, 'reviewer', definition => {
+    definition.bindings.sources = { originals: { type: 'files', root: 'inputs', readOnly: true }, reviews: { type: 'files', root: 'outputs' } };
+    definition.agent.dataBindings = [{ sourceRef: 'originals', actions: ['read'], methods: ['files'], required: true },
+      { sourceRef: 'reviews', actions: ['read'], methods: ['files'], required: true }];
+  });
   // 只开放岗位出口的 Agent：用户不能直接对话，也不出现在列表里。
   installOntologyAgent(root, 'poster', definition => { definition.agent.exits = { chat: false, post: true }; });
   // 角色里各放一个标记，核对每个 Agent 的模型请求只带自己的角色。
@@ -45,6 +50,7 @@ test('多 Agent：会话按 Agent 路由到各自的进程、角色、家园与�
     const text = JSON.stringify(body.input);
     if (text.includes('HOLD_REVIEW')) await held.review.promise;
     if (text.includes('HOLD_WRITING')) await held.writing.promise;
+    if (text.includes('ATTACH_CHECK')) return answer('附件已读。');
     if (text.includes('REVIEW_WRITE')) {
       const specs = toolSpecs(body), call = (name, args) => toolCall(specs.find(item => item.name === name), args);
       const outputs = (body.input || []).filter(item => item.type === 'function_call_output').map(item =>
@@ -62,7 +68,7 @@ test('多 Agent：会话按 Agent 路由到各自的进程、角色、家园与�
   cleanup(root, () => { held.review.resolve(); held.writing.resolve(); });
   const env = { CODEX_API_KEY: 'local-fixture', CODEX_BASE_URL: provider.url, CODEX_MODEL: 'local-fixture-model',
     CODEX_MODEL_CATALOG_ENABLED: 'true', CODEX_MODEL_CONTEXT_WINDOW: '128000', DATABASE_URL: databaseUrl, REDIS_URL: redisUrl,
-    AGENT_MEMORY_ENABLED: 'false', DEMO_TIMEOUT_MS: '30000' };
+    AGENT_MEMORY_ENABLED: 'false', DEMO_TIMEOUT_MS: '30000', AGENT_PREVIEW_SECRET: 'fixture-preview-secret-only-for-tests' };
   const config = loadServerConfig(root, env); config.port = 0;
   const db = await openDatabase(databaseUrl); cleanup(root, () => db.end()); await migrate(db);
   const scope = identity(root), accounts = new AccountStore(db, scope.instanceId);
@@ -131,12 +137,51 @@ test('多 Agent：会话按 Agent 路由到各自的进程、角色、家园与�
   // 带会话的请求只认会话记录，?agent= 不参与选择。
   assert.equal((await api('alice', `/state?threadId=${review.id}&agent=missing`)).session.agentId, 'reviewer');
 
+  // 上传、草稿、产物根与预览按请求所属 Agent 换算：reviewer 都在 agents/reviewer/ 下，默认 Agent 不变。
+  assert.ok(listed.every(item => item.ui === null), '写作与审阅 Agent 都没有自带前端');
+  const home = await fetch(app.url + '/', { redirect: 'manual' });
+  assert.equal(home.status, 302); assert.equal(home.headers.get('location'), '/ui/');
+  const reviewBench = await api('alice', '/workbench?agent=reviewer'), writingBench = await api('alice', '/workbench');
+  assert.deepEqual(reviewBench.paths, { uploads: 'agents/reviewer/inputs/uploads', drafts: 'agents/reviewer/inputs/drafts' });
+  assert.deepEqual(reviewBench.capabilities.artifactRoots, ['agents/reviewer/outputs', 'agents/reviewer/inputs']);
+  assert.deepEqual(writingBench.paths, { uploads: 'inputs/uploads', drafts: 'inputs/drafts' });
+  assert.deepEqual(writingBench.capabilities.artifactRoots, ['outputs', 'inputs']);
+  const put = async (route, body, type) => {
+    const response = await fetch(app.url + route, { method: 'PUT', headers: { authorization: `Bearer ${tokens.alice}`, 'content-type': type }, body });
+    return { status: response.status, body: await response.json() };
+  };
+  const upload = await put(`/workspace/files?agent=reviewer&path=${encodeURIComponent('agents/reviewer/inputs/uploads/note.md')}`, '# 待审\n', 'text/markdown');
+  assert.equal(upload.status, 201, JSON.stringify(upload.body)); assert.equal(upload.body.path, 'agents/reviewer/inputs/uploads/note.md');
+  assert.equal(fs.readFileSync(path.join(userWorkspace, 'agents/reviewer/inputs/uploads/note.md'), 'utf8'), '# 待审\n');
+  assert.equal((await put(`/workspace/files?agent=reviewer&path=${encodeURIComponent('inputs/uploads/note.md')}`, 'x', 'text/markdown')).status, 400, '非默认 Agent 不能上传到默认 Agent 的目录');
+  assert.equal((await put(`/workspace/files?path=${encodeURIComponent('agents/reviewer/inputs/uploads/note.md')}`, 'x', 'text/markdown')).status, 400, '默认 Agent 不能上传到其他 Agent 的目录');
+  assert.equal((await call('alice', '/messages', { threadId: review.id, clientMessageId: 'attach-foreign', text: 'ATTACH_CHECK', attachments: ['inputs/uploads/note.md'] })).status, 400);
+  await api('alice', '/messages', { threadId: review.id, clientMessageId: 'attach-own', text: 'ATTACH_CHECK', attachments: ['agents/reviewer/inputs/uploads/note.md'] });
+  await until(async () => (await job('attach-own'))?.status === 'completed', 60000);
+  assert.ok(requestsWith('ATTACH_CHECK').some(body => body.includes('用户上传了文件：agents/reviewer/inputs/uploads/note.md')));
+  const draft = await put('/workspace/drafts?agent=reviewer&name=brief.json', '{"id":"review"}', 'application/json');
+  assert.equal(draft.status, 200, JSON.stringify(draft.body));
+  assert.ok(fs.existsSync(path.join(userWorkspace, 'agents/reviewer/inputs/drafts/brief.json')));
+  assert.ok(!fs.existsSync(path.join(userWorkspace, 'inputs/drafts/brief.json')));
+  assert.match(JSON.stringify(await api('alice', '/workspace/drafts?agent=reviewer&name=brief.json')), /review/);
+  assert.equal((await call('alice', '/workspace/drafts?name=brief.json')).status, 404, '默认 Agent 读不到 reviewer 的草稿');
+  fs.writeFileSync(path.join(userWorkspace, 'agents/reviewer/outputs/page.html'), '<html><body>审阅预览</body></html>');
+  assert.equal((await call('alice', '/previews', { path: 'agents/reviewer/outputs/page.html' })).status, 404, '默认 Agent 不能预览 reviewer 的产物');
+  const preview = await api('alice', '/previews?agent=reviewer', { path: 'agents/reviewer/outputs/page.html' });
+  const shown = await fetch(app.url + preview.url);
+  assert.equal(shown.status, 200); assert.match(await shown.text(), /审阅预览/);
+
   // 套餐收回后，已有会话的读取、恢复、发消息与确认都返回 404，也不会重新拉起该 Agent 的进程。
   const setPlan = plan => db.query('UPDATE agent_data.users SET plan_id=$3 WHERE instance_id=$1 AND id=$2', [scope.instanceId, bob.id, plan]);
   await setPlan('pro');
   const bobReview = await api('bob', '/sessions', { agent: 'reviewer' });
   assert.equal(bobReview.agentId, 'reviewer');
+  const bobOutputs = path.join(root, 'workspace/users', bob.id, 'agents/reviewer/outputs');
+  fs.mkdirSync(bobOutputs, { recursive: true }); fs.writeFileSync(path.join(bobOutputs, 'page.html'), '<html><body>bob</body></html>');
+  const bobPreview = await api('bob', '/previews?agent=reviewer', { path: 'agents/reviewer/outputs/page.html' });
+  assert.equal((await fetch(app.url + bobPreview.url)).status, 200);
   await setPlan('basic');
+  assert.equal((await fetch(app.url + bobPreview.url)).status, 404, '套餐收回后，已签发的预览地址也打不开');
   const bobKey = `${bob.id}/reviewer`, pool = app.runtimes.pool;
   await pool.serial(() => pool.remove(pool.entries.get(bobKey)));
   for (const [route, body] of [[`/state?threadId=${bobReview.id}`], [`/state?threadId=${bobReview.id}&agent=writing-assistant`],

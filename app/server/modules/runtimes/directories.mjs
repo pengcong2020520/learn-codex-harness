@@ -55,8 +55,9 @@ const AGENT_ID = /^(?:[a-zA-Z][a-zA-Z0-9_-]{0,63}|[a-z0-9-]{2,32})$/;
 // 非默认 Agent 的家园都放在这一段目录下：用户目录里的 CODEX_HOME、工作区与运行日志，
 // 以及工作区里资料源、产物的前缀。默认 Agent 的资料源、产物与知识库目录不能覆盖它（见注册表校验）。
 export const AGENT_HOMES = 'agents';
+export const validAgentId = agentId => typeof agentId === 'string' && AGENT_ID.test(agentId);
 const agentIdOf = agentId => {
-  if (typeof agentId !== 'string' || !AGENT_ID.test(agentId)) throw new Error('无效 Agent id。');
+  if (!validAgentId(agentId)) throw new Error('无效 Agent id。');
   return agentId;
 };
 // 非默认 Agent 在用户工作区里的路径前缀。

@@ -1,5 +1,7 @@
 import { uploadInfo } from "../../../shared/uploads.mjs";
-import { agentUiRoute } from './agent-ui.mjs';
+import { UPLOADS_DIR, DRAFTS_DIR, ARTIFACT_ROOTS } from "../../../shared/workspace.mjs";
+import { scopedPath } from "../data/paths.mjs";
+import { agentUiRoute, AGENT_UI } from './agent-ui.mjs';
 import { createPreview, verifyPreview, previewPath, previewHash, previewHeaders, previewMissing } from './previews.mjs';
 import { assertAllowedOrigin } from "../config/origins.mjs";
 import { logFailure } from '../data/diagnostics.mjs';
@@ -51,10 +53,15 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
     if (!entry.exits.chat) return false;
     try { permissionHub?.checkResource('agent', entry.id, 'use'); return true; } catch { return false; }
   }).map(({ id, definition }) => {
-    const { name, description, starters } = definition.definition.agent;
+    const { name, description, starters, ui } = definition.definition.agent;
+    // 只有 uiAgent（默认 Agent）的自带前端由节点在 /app/ 提供；其他 Agent 用通用对话页。
     return { id, ...(name ? { name } : {}), ...(description !== undefined ? { description } : {}), identity: definition.identity || null,
-      ...(starters !== undefined ? { starters } : {}), isDefault: definition === agentRegistry.defaultAgent };
+      ...(starters !== undefined ? { starters } : {}), isDefault: definition === agentRegistry.defaultAgent,
+      ui: ui && definition === uiAgent ? AGENT_UI : null };
   });
+  // 上传、草稿与产物根按本次请求的 Agent 换算（非默认 Agent 带 agents/<id>/ 前缀）。
+  const scoped = relative => scopedPath(config.agent?.pathPrefix, relative);
+  const artifactRoots = () => ARTIFACT_ROOTS.map(scoped);
   const encode = event => {
     let text = encoded.get(event);
     if (text === undefined) encoded.set(event, text = redact(event));
@@ -69,7 +76,7 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       const pathname = new URL(request.url, "http://127.0.0.1").pathname;
       assertAllowedOrigin(request.headers, config);
       // 公开入口属于部署包，不能读取需要用户运行时上下文的 Agent 代理。
-      if (agentUiRoute(request, response, uiAgent)) return;
+      if (agentUiRoute(request, response, uiAgent, { list: Boolean(agentRegistry?.isMulti) })) return;
       if (request.method === 'GET' && pathname === '/health') return json(200, { status: 'alive', version });
       if (request.method === 'GET' && pathname === '/ready') {
         const result = await ready();
@@ -121,7 +128,7 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
         const workflows = (config.agent?.workflows?.list() || []).filter(item => item.access !== 'admin' || identity.role === 'admin');
         const workflowActivity = workflows.some(item => item.interactive || item.single) ? await messages.workflowActivity(workflows) : null;
         const visibleKnowledge = knowledge ? await knowledge.list() : [];
-        const artifactRoots = files ? ['outputs', 'inputs'].filter(root => {
+        const roots = files ? artifactRoots().filter(root => {
           if (!gate) return config.agent?.sources?.some(source => source.actions.includes('read') && (source.locator === root || source.locator.startsWith(root + '/')));
           try { gate.check('list', { path: root }); return true; }
           catch (error) { if (error.status === 403) return false; throw error; }
@@ -144,12 +151,13 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
           outputs: definition.outputs, knowledge: visibleKnowledge.map(kb => ({ kbId: kb.kbId, mode: kb.desiredMode, actions: kb.actions })), workflows } : null,
           ...(workflowActivity ? { workflowActivity } : {}),
           defaultModel, imageInput, viewer: { username: identity.user.username, admin: identity.role === 'admin' },
-          queueBackend: messages.backend, capabilities: { workspace: Boolean(files), knowledge: Boolean(knowledge), artifactRoots },
+          queueBackend: messages.backend, capabilities: { workspace: Boolean(files), knowledge: Boolean(knowledge), artifactRoots: roots },
+          paths: { uploads: scoped(UPLOADS_DIR), drafts: scoped(DRAFTS_DIR) },
           storage: { business: 'PostgreSQL', wakeup: 'Redis', content: 'workspace + immutable blobs', history: 'Codex native' } });
       }
       if (preview) {
         if (!files) throw previewMissing();
-        const { content } = await files.read_preview({ path: claim.path });
+        const { content } = await files.read_preview({ path: previewPath(claim.path, artifactRoots()) });
         if (previewHash(content) !== claim.sha256) throw new AppError('文件已变化，请刷新预览。', 410);
         response.writeHead(200, previewHeaders(claim.path)); response.end(content); return;
       }
@@ -157,15 +165,16 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
         const body = await readJson();
         if (!files || Object.keys(body).join(',') !== 'path') throw previewMissing();
         let output;
-        try { output = await files.read_preview({ path: previewPath(body.path) }); } catch { throw previewMissing(); }
-        return json(200, createPreview(config.previewSecret, identity.userId, body.path, output.content));
+        try { output = await files.read_preview({ path: previewPath(body.path, artifactRoots()) }); } catch { throw previewMissing(); }
+        return json(200, createPreview(config.previewSecret, identity.userId, body.path, output.content, undefined,
+          { roots: artifactRoots(), agentId: agentRegistry?.isMulti ? config.agent.definition.agent.id : null }));
       }
       if (route === 'PUT /workspace/drafts' && files) {
         const name = url.searchParams.get('name');
         if (typeof name !== 'string' || !/^[a-z0-9-]{1,64}\.(json|md)$/.test(name)) throw new AppError('草稿名称无效，请使用小写字母、数字或连字符，并带 .json 或 .md 扩展名。', 400);
         const type = name.endsWith('.json') ? 'application/json' : 'text/markdown';
         if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== type) throw new AppError(`Content-Type 必须为 ${type}。`, 415);
-        gate?.check('draft', { path: `inputs/drafts/${name}` });
+        gate?.check('draft', { path: `${scoped(DRAFTS_DIR)}/${name}` });
         const chunks = []; let size = 0;
         for await (const chunk of request) {
           size += chunk.length;
@@ -178,7 +187,7 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       if (route === 'PUT /workspace/files' && files) {
         const locator = url.searchParams.get('path');
         let info;
-        try { info = uploadInfo(locator); } catch (error) { throw new AppError(error.message, 400); }
+        try { info = uploadInfo(locator, scoped(UPLOADS_DIR)); } catch (error) { throw new AppError(error.message, 400); }
         if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== info.contentType)
           throw new AppError(`Content-Type 必须为 ${info.contentType}，与扩展名一致。`, 415);
         gate?.check('upload', { path: locator });
@@ -302,6 +311,8 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       // 多 Agent：带会话的请求只按会话记录取 Agent，并在拉起进程前复查 Hub（套餐收回后返回 404）；
       // 其他请求按 ?agent= 或 POST /sessions 的 agent，缺省为默认 Agent。
       const lease = async operation => {
+        // 预览凭证里签了签发时的 Agent，按它取运行环境；单 Agent 的凭证没有这个字段。
+        if (preview) return sessions.rpc.withAgent(identity.userId, claim.agentId == null ? null : selectAgent(claim.agentId), operation);
         const thread = ['GET /state', 'GET /events'].includes(requestRoute) ? requestUrl.searchParams.get('threadId')
           : THREAD_BODY_ROUTES.has(requestRoute) ? (await readJson().catch(() => null))?.threadId : undefined;
         if (typeof thread === 'string' && thread) {

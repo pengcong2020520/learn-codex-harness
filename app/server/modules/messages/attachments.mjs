@@ -1,12 +1,13 @@
 import { uploadInfo } from '../../../shared/uploads.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 
-export async function readAttachments(paths = [], files) {
+// directory 是当前 Agent 的上传目录，由调用方按会话所属 Agent 换算。
+export async function readAttachments(paths = [], files, directory) {
   if (!Array.isArray(paths) || paths.length > 4) throw new AppError('attachments 必须是最多 4 个路径的数组。', 400);
   const result = [];
   for (const [index, locator] of paths.entries()) {
     try {
-      uploadInfo(locator);
+      uploadInfo(locator, directory);
       if (!files) throw new Error('当前服务未提供工作区附件读取。');
       result.push(await files.read_upload({ path: locator }));
     } catch (error) {

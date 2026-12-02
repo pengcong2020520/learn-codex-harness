@@ -56,4 +56,5 @@ test('网页会话事件实现与 CLI 协议保持一致（静态托管只暴露
 
 test('网页上传约束与服务端共享定义保持一致', () => {
   assert.equal(read('web/modules/uploads.mjs'), read('shared/uploads.mjs'));
+  assert.equal(read('web/modules/workspace.mjs'), read('shared/workspace.mjs'));
 });

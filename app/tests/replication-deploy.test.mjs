@@ -41,7 +41,11 @@ test('两台部署：remote-env 输出 262144 字节/秒，compose 三节点继�
   ...['A','B','C'].map(n=>`AGENT_NODE_KEY_${n}_HASH=${'a'.repeat(64)}`),
  ].join('\n'));
  const result=spawnSync(process.execPath,[path.join(root,'deploy/remote-env.mjs')],{env:{...process.env,NODE_ID:'node-b'},encoding:'utf8'});
- assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/^AGENT_REPLICATION_RATE_LIMIT=262144$/m);assert.match(result.stdout,/^AGENT_DATABASE_CONNECT_TIMEOUT_MS=15000$/m);assert.match(result.stdout,/^AGENT_DATABASE_IDLE_TX_TIMEOUT_MS=60000$/m);assert.match(result.stdout,/^AGENT_ETCD_RPC_TIMEOUT_MS=10000$/m);assert.match(result.stdout,/^AGENT_DATABASE_POOL_MAX=16$/m);assert.match(result.stdout,/^AGENT_REDIS_TIMEOUT_MS=10000$/m);assert.match(result.stdout,/^AGENT_REQUEST_TIMEOUT_MS=120000$/m);
+ assert.equal(result.status,0,result.stderr);assert.doesNotMatch(result.stdout,/^AGENT_DEFINITION=/m,'未设置时交给 project.json 选择');
+ fs.appendFileSync(path.join(root,'.env'),'\nAGENT_DEFINITION=agents/studio/agent.json\n');
+ const selected=spawnSync(process.execPath,[path.join(root,'deploy/remote-env.mjs')],{env:{...process.env,NODE_ID:'node-b'},encoding:'utf8'});
+ assert.equal(selected.status,0,selected.stderr);assert.match(selected.stdout,/^AGENT_DEFINITION=agents\/studio\/agent\.json$/m);
+ assert.match(result.stdout,/^AGENT_REPLICATION_RATE_LIMIT=262144$/m);assert.match(result.stdout,/^AGENT_DATABASE_CONNECT_TIMEOUT_MS=15000$/m);assert.match(result.stdout,/^AGENT_DATABASE_IDLE_TX_TIMEOUT_MS=60000$/m);assert.match(result.stdout,/^AGENT_ETCD_RPC_TIMEOUT_MS=10000$/m);assert.match(result.stdout,/^AGENT_DATABASE_POOL_MAX=16$/m);assert.match(result.stdout,/^AGENT_REDIS_TIMEOUT_MS=10000$/m);assert.match(result.stdout,/^AGENT_REQUEST_TIMEOUT_MS=120000$/m);
  const compose=fs.readFileSync(file('compose.yaml'),'utf8');
  assert.match(compose,/AGENT_REPLICATION_RATE_LIMIT: \$\{AGENT_REPLICATION_RATE_LIMIT:-0\}/);
  for(const node of ['node-b','node-c'])assert.match(compose,new RegExp(`  ${node}:[\\s\\S]*?environment:\\n      <<: \\*node-env`));

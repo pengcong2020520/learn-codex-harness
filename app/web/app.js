@@ -1,4 +1,5 @@
 import { uploadInfo } from './modules/uploads.mjs';
+import { UPLOADS_DIR, ARTIFACT_ROOTS } from './modules/workspace.mjs';
 import { artifactPanel } from './modules/artifacts.mjs';
 import { createApi } from './modules/api.mjs';
 import { loginNext } from './modules/login.mjs';
@@ -8,6 +9,8 @@ const $ = id => document.getElementById(id);
 const tokenKey = 'agent.web.token';
 let state = emptyState(), stream, epoch = 0, selection = 0, searchVersion = 0, warnings = [], sending = false;
 let pendingMessage = null, attachments = [], uploading = false;
+// 当前 Agent 的上传目录由服务端给出（非默认 Agent 带 agents/<id>/ 前缀）。
+let uploadsDir = UPLOADS_DIR;
 const revisionDrafts = new Map();
 const node = (tag, text, className) => { const el = document.createElement(tag); if (text != null) el.textContent = String(text); if (className) el.className = className; return el; };
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
@@ -141,7 +144,8 @@ async function enter() {
     if (generation !== epoch) return;
     $('agent-name').textContent = workbench.agent?.name || workbench.agent?.id || 'Agent';
     $('model').textContent = models.defaults?.chat || '';
-    await artifacts.configure(workbench.capabilities?.artifactRoots ?? ['outputs', 'inputs']);
+    uploadsDir = workbench.paths?.uploads ?? UPLOADS_DIR;
+    await artifacts.configure(workbench.capabilities?.artifactRoots ?? ARTIFACT_ROOTS);
   })()]);
 }
 $('login-form').onsubmit = event => { event.preventDefault(); void action($('login-form').querySelector('button'), async () => {
@@ -170,7 +174,7 @@ $('upload-file').onchange = () => { void action($('upload'), async () => {
   $('upload-file').value = '';
   if (!file || sending || uploading) return;
   if (attachments.length >= 4) throw new Error('每条消息最多 4 个附件，请先移除附件或发送。');
-  const path = `inputs/uploads/${file.name}`, info = uploadInfo(path);
+  const path = `${uploadsDir}/${file.name}`, info = uploadInfo(path, uploadsDir);
   if (file.size > info.limit) throw new Error(info.image ? '图片不能超过 5 MiB。' : '文本不能超过 256 KiB。');
   uploading = true;
   try {

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { uploadInfo } from "../../../shared/uploads.mjs";
+import { UPLOADS_DIR, DRAFTS_DIR } from "../../../shared/workspace.mjs";
 import { AppError } from "../../../shared/errors.mjs";
 import { Parser } from "htmlparser2";
 import { userFileOperation } from '../runtimes/user-files.mjs';
@@ -17,9 +18,9 @@ export function mediaFormat(content) {
   throw new Error('媒体正文不是支持的 png / jpeg / webp / mp4 格式。');
 }
 
-export function validateUpload(relative, content) {
+export function validateUpload(relative, content, directory = UPLOADS_DIR) {
   let info;
-  try { info = uploadInfo(relative); } catch (error) { throw new AppError(error.message, 400); }
+  try { info = uploadInfo(relative, directory); } catch (error) { throw new AppError(error.message, 400); }
   if (!Buffer.isBuffer(content)) throw new AppError('上传正文必须是原始字节。', 400);
   if (content.length > info.limit) throw new AppError(info.image ? '图片不能超过 5 MiB。' : '文本不能超过 256 KiB。', 413);
   try {
@@ -42,9 +43,10 @@ export function validHtml(content) {
 
 // 这是受限文件工具，不是隔离同机恶意进程的 OS 沙箱。
 // 不跟随符号链接，不覆盖文件；同步检查和操作之间不让出 JS 执行权。
+// scope 把上传、草稿等约定目录换算成当前 Agent 的实际目录（见 AgentDefinition.scope）。
 export function createFileTools(
   projectRoot,
-  { workspaceDir, sources, outputs, uid, assertCurrent = () => {} } = {},
+  { workspaceDir, sources, outputs, uid, assertCurrent = () => {}, scope = relative => relative } = {},
 ) {
   const base =
     workspaceDir || path.join(fs.realpathSync(projectRoot), "workspace");
@@ -65,7 +67,7 @@ export function createFileTools(
           (!relative || source.locator.startsWith(relative + "/")),
       ));
   const writable = (relative) =>
-    !covers("inputs/drafts", relative) && !sources?.some(source => source.readOnly && covers(source.locator, relative)) && (sources &&
+    !covers(scope(DRAFTS_DIR), relative) && !sources?.some(source => source.readOnly && covers(source.locator, relative)) && (sources &&
     sources.some(
       (source) =>
         source.actions.includes("create") && covers(source.locator, relative),
@@ -170,7 +172,7 @@ export function createFileTools(
   function draftPath(name) {
     if (typeof name !== "string" || !/^[a-z0-9-]{1,64}\.(json|md)$/.test(name))
       throw new AppError("草稿名称须为 1–64 位小写字母、数字或连字符，并带 .json 或 .md 扩展名。", 400);
-    const relative = `inputs/drafts/${name}`;
+    const relative = `${scope(DRAFTS_DIR)}/${name}`;
     if (!readable(relative)) throw new AppError("未授权访问这个资料范围。", 403);
     return relative;
   }
@@ -237,7 +239,7 @@ export function createFileTools(
     },
     write_upload({ path: relative, content }) {
       assertCurrent();
-      validateUpload(relative, content);
+      validateUpload(relative, content, scope(UPLOADS_DIR));
       // 上传只向用户可读的 inputs 添加原始资料，不开放模型对只读资料的写权限。
       if (!readable(relative)) throw new AppError('未授权上传到这个资料范围。', 403);
       const file = resolve(relative, { file: true, upload: true, createParents: true });
@@ -247,7 +249,7 @@ export function createFileTools(
     read_upload({ path: relative }) {
       assertCurrent();
       let info;
-      try { info = uploadInfo(relative); } catch (error) { throw new AppError(error.message, 400); }
+      try { info = uploadInfo(relative, scope(UPLOADS_DIR)); } catch (error) { throw new AppError(error.message, 400); }
       if (!readable(relative)) throw new AppError('未授权读取这个资料范围。', 403);
       const file = resolve(relative, { file: true, upload: true });
       const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -259,7 +261,7 @@ export function createFileTools(
         let length = 0, count;
         while (length < buffer.length && (count = fs.readSync(fd, buffer, length, buffer.length - length, null))) length += count;
         const content = buffer.subarray(0, length);
-        validateUpload(relative, content);
+        validateUpload(relative, content, scope(UPLOADS_DIR));
         return { path: relative, content, ...info };
       } finally { fs.closeSync(fd); }
     },
@@ -270,7 +272,7 @@ export function createFileTools(
       if (binary && (!outputs || !covers(outputs.directory, relative) || !outputs.formats.includes(path.extname(relative).slice(1).toLowerCase())))
         throw new Error("媒体只能写入 outputs 目录且格式必须声明。");
       return resolve(relative, {
-        draft: action !== "create" && relative.startsWith("inputs/drafts/"), binary, file: true,
+        draft: action !== "create" && relative.startsWith(`${scope(DRAFTS_DIR)}/`), binary, file: true,
         createParents: action === "create",
       });
     },
@@ -314,7 +316,7 @@ export function createFileTools(
         throw new Error(
           "未授权读取这个资料范围；产物写入权限不自动包含读取权限。",
         );
-      const file = resolve(relative, { file: true, draft: relative.startsWith("inputs/drafts/") });
+      const file = resolve(relative, { file: true, draft: relative.startsWith(`${scope(DRAFTS_DIR)}/`) });
       const fd = fs.openSync(
         file,
         fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
