@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { AgentDefinition } from "./index.mjs";
-import { readAgentSelection, selectAgentFile, PROJECT_FILE } from "./selection.mjs";
+import { readAgentSelection, selectAgentFile, PROJECT_FILE, PROJECT_KEYS } from "./selection.mjs";
+import { loadFlows } from "../flows/definition.mjs";
 import { AGENT_HOMES, agentPathPrefix } from "../runtimes/directories.mjs";
 export { hasMultiAgentSelection } from "./selection.mjs";
 
@@ -64,13 +65,15 @@ export function knowledgeAgent(registry, kbId) {
 }
 
 // config：直接检查传入的注册表对象（agent:use 写入前校验候选列表），报错仍以 projectFile 定位。
-export function loadAgentRegistry(root, { requested, projectFile, config: provided } = {}) {
+// flows=false：只装载 Agent，流程由调用方逐个检查（agent:check、flow:check 要列出全部问题）。
+const NO_FLOWS = Object.freeze({ get: () => undefined, list: () => [] });
+export function loadAgentRegistry(root, { requested, projectFile, config: provided, flows: withFlows = true } = {}) {
   const configFile = projectFile ? path.relative(root, path.resolve(root, projectFile)) : defaultConfigFile;
   // 环境选择仍沿用旧选择器，优先级高于 project.json 的多 Agent 声明。
   if (requested?.trim()) {
     const definition = new AgentDefinition(root, selectAgentFile(root, requested));
     const entry = registryEntry(definition);
-    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry] });
+    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry], flows: NO_FLOWS });
   }
   let config = provided;
   if (config === undefined) {
@@ -82,10 +85,10 @@ export function loadAgentRegistry(root, { requested, projectFile, config: provid
   if (!Object.hasOwn(config, "agentDefinitions")) {
     const definition = new AgentDefinition(root, selectAgentFile(root));
     const entry = registryEntry(definition);
-    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry] });
+    return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry], flows: NO_FLOWS });
   }
-  const unknown = Object.keys(config).filter(key => !["agentDefinitions", "defaultAgent"].includes(key));
-  if (unknown.length) throw new Error(`${configFile} 的多 Agent 配置含未知或冲突字段 ${unknown.join("、")}，请只保留 agentDefinitions 和 defaultAgent。`);
+  const unknown = Object.keys(config).filter(key => !PROJECT_KEYS.includes(key));
+  if (unknown.length) throw new Error(`${configFile} 的多 Agent 配置含未知或冲突字段 ${unknown.join("、")}，请只保留 ${PROJECT_KEYS.join("、")}。`);
   if (!Array.isArray(config.agentDefinitions) || config.agentDefinitions.length < 1 || config.agentDefinitions.length > 8)
     throw new Error(`${configFile} 的 agentDefinitions 必须包含 1–8 个 Agent 文件路径，请修正列表。`);
   if (typeof config.defaultAgent !== "string" || !config.defaultAgent.trim())
@@ -126,5 +129,7 @@ export function loadAgentRegistry(root, { requested, projectFile, config: provid
       throw new Error(`${configFile} 中 Agent ${entry.id} 与 Agent ${prior.id} 对知识库 ${kbId} 的 sourceRoot/wikiRoot 绑定不同，请统一绑定或使用不同 kbId。`);
     if (!prior) knowledge.set(kbId, { id: entry.id, binding });
   }
-  return Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries] });
+  // 流程引用的岗位 Agent 要在同一份注册表里，所以在 Agent 全部装好之后装载。
+  const flows = withFlows ? loadFlows(root, config.flows, byId, configFile) : NO_FLOWS;
+  return Object.freeze({ isMulti: true, defaultAgent: selected.definition, get: id => byId.get(id), list: () => [...entries], flows });
 }

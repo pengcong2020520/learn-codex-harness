@@ -4,5 +4,8 @@
     "examples/web-team/designer/agent.json",
     "examples/web-team/developer/agent.json"
   ],
-  "defaultAgent": "product"
+  "defaultAgent": "product",
+  "flows": [
+    "examples/web-team/flows/web-squad/flow.json"
+  ]
 }

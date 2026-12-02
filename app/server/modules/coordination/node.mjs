@@ -25,6 +25,17 @@ import { openDatabase, identity } from '../data/database.mjs';
 
 export { createShardedHandler as nodeHandler } from '../sharding/http.mjs';
 
+// 成员记录里的 Agent 指纹：单 Agent 只算这一个定义；多 Agent 覆盖 project.json、全部 Agent 与协作流程。
+export function agentFingerprint(config, multiAgent) {
+  const registry = multiAgent ? loadAgentRegistry(config.root) : null;
+  const agents = registry ? registry.list().map(entry => entry.definition) : [new AgentDefinition(config.root, config.agentFile)];
+  const hash = createHash('sha256');
+  if (multiAgent) hash.update(fs.readFileSync(path.join(config.root, PROJECT_FILE)));
+  for (const agent of agents) hash.update(fs.readFileSync(agent.file)).update(agent.instructions);
+  for (const flow of registry?.flows.list() || []) hash.update(flow.hash);
+  return hash.digest('hex');
+}
+
 export async function startCoordinatedServer({ config = loadServerConfig(), env = loadEnvironment(config.root), connect = connectEtcd, database = openDatabase,
   start = options => startAgentServer(options), log = console.log } = {}) {
   // 调用方可能注入配置；按 project.json 再判断一次是否多 Agent。
@@ -39,13 +50,9 @@ export async function startCoordinatedServer({ config = loadServerConfig(), env 
   try { assertClusterOwners((await pool.query('SELECT node_id,replica FROM agent_data.shard_owners')).rows, nodes); }
   catch (error) { await pool.end(); throw error; }
   const adapter = await connect(env.ETCD_ENDPOINT || 'http://etcd:2379', { username: env.ETCD_USERNAME || nodeId, password: env.ETCD_PASSWORD }, { prefix: env.ETCD_PREFIX }).catch(async error => { await pool.end(); throw error; });
-  // 成员记录里的 Agent 指纹：单 Agent 只算这一个定义；多 Agent 覆盖 project.json 与全部 Agent。
-  const agents = multiAgent ? loadAgentRegistry(config.root).list().map(entry => entry.definition) : [new AgentDefinition(config.root, config.agentFile)];
-  const agentHash = createHash('sha256');
-  if (multiAgent) agentHash.update(fs.readFileSync(path.join(config.root, PROJECT_FILE)));
-  for (const agent of agents) agentHash.update(fs.readFileSync(agent.file)).update(agent.instructions);
+  const agentHash = agentFingerprint(config, multiAgent);
   const coordination = new Coordination({ ...adapter, nodeId, address: env.AGENT_NODE_ADDRESS || `http://${nodeId}:${config.port}`,
-    revision: revision(config.root), agentHash: agentHash.digest('hex'), capacity: RUNTIME_LIMIT });
+    revision: revision(config.root), agentHash, capacity: RUNTIME_LIMIT });
   const cache = await new RouteCache(adapter.client, env.AGENT_SHARD_STRATEGY || 'slots').open();
   const runtime = new ShardRuntime({ nodeId, cache, coordination, key: env.AGENT_NODE_KEY, keyHashes, nodes });
   runtime.config = { allowedOrigins: config.allowedOrigins };
