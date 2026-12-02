@@ -22,6 +22,7 @@
     "data:import": "node scripts/data.mjs import",
     "data:check": "node scripts/data.mjs check",
     "test:data": "node scripts/test-data.mjs",
+    "test:web:data": "node scripts/test-data.mjs --web",
     "test": "node scripts/test-offline.mjs",
     "knowledge": "node scripts/knowledge.mjs",
     "knowledge:init": "node scripts/knowledge.mjs init",

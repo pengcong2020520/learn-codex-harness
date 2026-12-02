@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { uploadInfo } from "../../../shared/uploads.mjs";
-import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
+import { UPLOADS_DIR, ARTIFACT_ROOTS } from "../../../shared/workspace.mjs";
 import { randomUUID } from "node:crypto";
 import { applySessionEvent, isSessionEvent } from "../../../shared/session-events.mjs";
 
@@ -23,7 +23,7 @@ const HELP = `普通文字：提交普通队列；可连续输入，不必等待
 /continue           明确继续暂停的待执行队列，不重发未确认消息
 /resume [关键词]    搜索历史会话，再输入完整 Thread id 恢复
 /new                切换到新会话；不会取消旧会话任务
-/files              列出 outputs/ 文件
+/files              列出 ${ARTIFACT_ROOTS[0]}/ 文件
 /open <路径>        获取 10 分钟有效的预览地址
 /upload <本地路径> [保存名]  上传文件（路径含空格时用双引号）
 /attach <${UPLOADS_DIR}/路径>  加入下一条消息的附件（最多 4 个）
@@ -161,11 +161,13 @@ export async function runChat(api, terminal) {
     if (text === "/exit") { exiting = true; terminal.close(); return; }
     if (text === "/help") return terminal.write(HELP);
     if (text === '/files') {
-      const root = await api.request('/workspace?path=outputs');
-      const files = root.entries.filter(entry => entry.type === 'file').map(entry => ({ ...entry, path: `outputs/${entry.name}` }));
+      // 命令行只连默认 Agent，产物目录就是约定的第一个产物根。
+      const outputs = ARTIFACT_ROOTS[0];
+      const root = await api.request(`/workspace?path=${encodeURIComponent(outputs)}`);
+      const files = root.entries.filter(entry => entry.type === 'file').map(entry => ({ ...entry, path: `${outputs}/${entry.name}` }));
       for (const directory of root.entries.filter(entry => entry.type === 'directory')) {
-        const sub = await api.request(`/workspace?path=${encodeURIComponent(`outputs/${directory.name}`)}`);
-        files.push(...sub.entries.filter(entry => entry.type === 'file').map(entry => ({ ...entry, path: `outputs/${directory.name}/${entry.name}` })));
+        const sub = await api.request(`/workspace?path=${encodeURIComponent(`${outputs}/${directory.name}`)}`);
+        files.push(...sub.entries.filter(entry => entry.type === 'file').map(entry => ({ ...entry, path: `${outputs}/${directory.name}/${entry.name}` })));
       }
       files.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       for (const file of files) terminal.write(`${file.path}  ${file.size} 字节  ${file.updatedAt}`);

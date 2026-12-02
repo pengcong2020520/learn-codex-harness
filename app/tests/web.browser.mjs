@@ -57,6 +57,9 @@ test('网页真实浏览器：登录、新建、流式回复、终态、重连�
   await page.run(`document.querySelector('#new-session').click();`);
   assert.equal(await page.run(`${helpers} return await until(() => !$('#message').disabled, 10000);`), true);
   assert.equal(await page.run(`return document.querySelector('#model').textContent`), 'unit-model');
+  // 单 Agent 部署不显示 Agent 列表，请求也不带 agent 参数。
+  assert.equal(await page.run(`return document.querySelector('#agents').hidden && document.querySelector('#agent-avatar').hidden`), true);
+  assert.ok(fixture.requests.every(request => !/[?&]agent=/.test(request.path)), JSON.stringify(fixture.requests.map(request => request.path)));
   // Observe a partial answer while the task is still running, before the final snapshot.
   await page.run(`document.querySelector('#message').value='浏览器测试消息';document.querySelector('#message').focus();`);
   await page.key('Enter', 13);

@@ -1,5 +1,6 @@
 import { uploadInfo } from './modules/uploads.mjs';
 import { UPLOADS_DIR, ARTIFACT_ROOTS } from './modules/workspace.mjs';
+import { pickAgent, withAgent, sessionsOf, avatarOf, safeEntry } from './modules/agents.mjs';
 import { artifactPanel } from './modules/artifacts.mjs';
 import { createApi } from './modules/api.mjs';
 import { loginNext } from './modules/login.mjs';
@@ -11,6 +12,8 @@ let state = emptyState(), stream, epoch = 0, selection = 0, searchVersion = 0, w
 let pendingMessage = null, attachments = [], uploading = false;
 // 当前 Agent 的上传目录由服务端给出（非默认 Agent 带 agents/<id>/ 前缀）。
 let uploadsDir = UPLOADS_DIR;
+// 多 Agent 部署时的 Agent 列表与当前 Agent；单 Agent 部署 agent 为 null，界面与请求都不变。
+let agents = [], agent = null;
 const revisionDrafts = new Map();
 const node = (tag, text, className) => { const el = document.createElement(tag); if (text != null) el.textContent = String(text); if (className) el.className = className; return el; };
 function notice(text = '') { $('notice').textContent = text; $('notice').hidden = !text; }
@@ -20,12 +23,13 @@ function loginView() {
   revisionDrafts.clear();
   epoch++; selection++; searchVersion++; stream?.close(); stream = null;
   sessionStorage.removeItem(tokenKey); state = emptyState(); pendingMessage = null; warnings = []; sending = false;
+  agents = []; agent = null; renderAgents(); $('agent-avatar').hidden = true;
   $('chat-view').hidden = true; $('login-view').hidden = false; $('plan-dialog').close();
   $('messages').replaceChildren(); $('sessions').replaceChildren(); $('plan-content').replaceChildren();
   $('connection').hidden = true; $('message').value = ''; $('password').value = '';
   $('username').focus();
 }
-const api = createApi({ getToken: () => sessionStorage.getItem(tokenKey), onUnauthorized: loginView });
+const api = createApi({ getToken: () => sessionStorage.getItem(tokenKey), onUnauthorized: loginView, getAgent: () => agent?.id ?? null });
 const artifacts = artifactPanel(api, action);
 // Event callbacks always catch errors, including fetch failures and storage denial.
 async function action(button, work) {
@@ -40,7 +44,8 @@ async function listSessions() {
   const version = ++searchVersion, generation = epoch;
   const result = await api.request(`/sessions?q=${encodeURIComponent($('search').value.trim())}`);
   if (version !== searchVersion || generation !== epoch) return;
-  const items = result.sessions.map(session => {
+  const sessions = agent ? sessionsOf(result.sessions, agent.id, agents.find(item => item.isDefault)?.id ?? null) : result.sessions;
+  const items = sessions.map(session => {
     const button = node('button', session.name || session.id, 'session-button'); button.type = 'button'; button.dataset.threadId = session.id; button.setAttribute('aria-current', String(state.session?.id === session.id));
     if (hasLoss(session)) button.append(node('small', lossMessage));
     button.onclick = () => action(button, async () => {
@@ -128,6 +133,47 @@ function selectSession(session) {
     $('connection').textContent = `连接中断，正在重连${detail ? `。${detail}` : ''}`;
   });
 }
+function showAvatar(element, item) {
+  const { text, color } = avatarOf(item);
+  element.textContent = text; element.style.backgroundColor = color || ''; element.hidden = false;
+}
+function renderAgents() {
+  $('agents').hidden = !agent;
+  $('agents').replaceChildren(...(agent ? agents : []).map(item => {
+    const button = node('button', null, 'secondary agent-button'); button.type = 'button'; button.dataset.agentId = item.id;
+    const mark = node('span', null, 'avatar'); mark.setAttribute('aria-hidden', 'true'); showAvatar(mark, item);
+    button.append(mark, node('span', item.name || item.id)); button.title = item.description || '';
+    button.setAttribute('aria-current', String(item.id === agent.id));
+    // 自带前端的 Agent 跳到它自己的页面；入口地址来自服务端，只接受本站路径。
+    button.onclick = () => item.ui ? (safeEntry(item.ui) && location.assign(safeEntry(item.ui))) : action(button, () => switchAgent(item));
+    return button;
+  }));
+}
+// 当前 Agent 的名称、模型、产物根与上传目录；切换 Agent 后重新取，晚到的旧结果丢弃。
+async function loadAgent() {
+  const generation = epoch, current = agent;
+  const [workbench, models] = await Promise.all([api.request('/workbench'), api.request('/models')]);
+  if (generation !== epoch || current !== agent) return;
+  $('agent-name').textContent = workbench.agent?.name || workbench.agent?.id || 'Agent';
+  if (agent) showAvatar($('agent-avatar'), agent);
+  $('model').textContent = models.defaults?.chat || '';
+  uploadsDir = workbench.paths?.uploads ?? UPLOADS_DIR;
+  await artifacts.configure(workbench.capabilities?.artifactRoots ?? ARTIFACT_ROOTS);
+}
+async function switchAgent(item) {
+  if (item.id === agent?.id) return;
+  agent = item; history.replaceState(null, '', withAgent(location.pathname + location.search, item.id));
+  // 新 Agent 的工作台回来之前先显示它的名字、清掉旧模型，并暂停上传（上传目录要等服务端给出）。
+  uploadsDir = null; $('agent-name').textContent = item.name || item.id; showAvatar($('agent-avatar'), item); $('model').textContent = '';
+  selection++; stream?.close(); stream = null; state = emptyState(); pendingMessage = null; warnings = [];
+  attachments = []; renderAttachments(); revisionDrafts.clear();
+  $('message').disabled = true; $('send').disabled = true;
+  renderAgents(); render();
+  const open = $('chat-view').classList.contains('artifacts-open');
+  artifacts.reset();
+  $('chat-view').classList.toggle('artifacts-open', open); $('toggle-artifacts').setAttribute('aria-expanded', String(open));
+  await Promise.all([listSessions(), loadAgent()]);
+}
 async function enter() {
   const generation = epoch;
   const { user } = await api.request('/auth/me');
@@ -139,14 +185,13 @@ async function enter() {
   const showArtifacts = matchMedia('(min-width:1101px)').matches;
   $('chat-view').classList.toggle('artifacts-open', showArtifacts); $('toggle-artifacts').setAttribute('aria-expanded', String(showArtifacts));
   $('message').disabled = true; $('send').disabled = true;
-  await Promise.all([listSessions(), (async () => {
-    const [workbench, models] = await Promise.all([api.request('/workbench'), api.request('/models')]);
-    if (generation !== epoch) return;
-    $('agent-name').textContent = workbench.agent?.name || workbench.agent?.id || 'Agent';
-    $('model').textContent = models.defaults?.chat || '';
-    uploadsDir = workbench.paths?.uploads ?? UPLOADS_DIR;
-    await artifacts.configure(workbench.capabilities?.artifactRoots ?? ARTIFACT_ROOTS);
-  })()]);
+  // 只有一个可对话的 Agent（含单 Agent 部署）时不显示列表；列表取不到也按单 Agent 处理。
+  const listed = await api.request('/agents').then(result => result.agents, () => []);
+  if (generation !== epoch) return;
+  agents = listed; agent = agents.length > 1 ? pickAgent(agents, new URLSearchParams(location.search).get('agent')) : null;
+  if (agent) history.replaceState(null, '', withAgent(location.pathname + location.search, agent.id));
+  renderAgents();
+  await Promise.all([listSessions(), loadAgent()]);
 }
 $('login-form').onsubmit = event => { event.preventDefault(); void action($('login-form').querySelector('button'), async () => {
   const result = await api.request('/auth/login', { username: $('username').value, password: $('password').value });
@@ -155,7 +200,7 @@ $('login-form').onsubmit = event => { event.preventDefault(); void action($('log
 $('logout').onclick = () => action($('logout'), async () => { await api.request('/auth/logout', {}); loginView(); });
 $('new-session').onclick = () => action($('new-session'), async () => {
   const generation = epoch, selected = ++selection;
-  const session = await api.request('/sessions', {});
+  const session = await api.request('/sessions', agent ? { agent: agent.id } : {});
   if (generation !== epoch || selected !== selection) return;
   selectSession(session); await listSessions();
 });
@@ -170,16 +215,18 @@ function renderAttachments() {
 }
 $('upload').onclick = () => { if (!sending && !uploading) $('upload-file').click(); };
 $('upload-file').onchange = () => { void action($('upload'), async () => {
-  const file = $('upload-file').files[0], generation = epoch;
+  // 上传期间切换了 Agent，就不把旧 Agent 目录里的文件挂到新 Agent 的消息上。
+  const file = $('upload-file').files[0], generation = epoch, current = agent;
   $('upload-file').value = '';
   if (!file || sending || uploading) return;
   if (attachments.length >= 4) throw new Error('每条消息最多 4 个附件，请先移除附件或发送。');
+  if (!uploadsDir) throw new Error('正在切换 Agent，请稍后再上传。');
   const path = `${uploadsDir}/${file.name}`, info = uploadInfo(path, uploadsDir);
   if (file.size > info.limit) throw new Error(info.image ? '图片不能超过 5 MiB。' : '文本不能超过 256 KiB。');
   uploading = true;
   try {
     await api.upload(path, file, info.contentType);
-    if (generation !== epoch) return;
+    if (generation !== epoch || current !== agent) return;
     attachments.push(path); renderAttachments(); await artifacts.refresh();
   } finally { uploading = false; }
 }); };

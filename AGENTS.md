@@ -62,6 +62,7 @@
 | `npm --prefix app run test:ports` | 真实 HTTP、CLI 子进程 | 本机端口 |
 | `npm --prefix app run test:data` | 临时 PostgreSQL、Redis（含分片与副本接管） | `initdb`、`pg_ctl`、`redis-server` |
 | `npm --prefix app run test:web` | 网页的真实浏览器流程 | Chrome |
+| `npm --prefix app run test:web:data` | 多 Agent 网页的真实浏览器流程（临时 PostgreSQL、Redis） | `initdb`、`pg_ctl`、`redis-server`、Chrome |
 | `app/scripts/e2e-compose.sh` | 从零生成配置、构建、启动，端到端验收 | Docker；只在干净检出目录运行 |
 | `npm --prefix course run test:web`、`course:check` | 课程网站、工作台与课程一致性 | Chrome |
 

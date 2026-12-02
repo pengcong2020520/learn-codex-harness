@@ -6,19 +6,9 @@ import { loadServerConfig } from '../server/modules/config/index.mjs';
 import { fixture, tempRoot, installToolFixture, testDataFactory, cleanup } from './helpers.mjs';
 import { mock } from './mock-codex.mjs';
 
-// Mimic Caddy's /ui mount and same-origin reverse proxy; never write an .env.
-export async function webFixture(t, { workflows, vision = false, customUi = false } = {}) {
-  const root = installToolFixture(tempRoot(t));
-  if (customUi) {
-    await cp(new URL('../examples/custom-ui/', import.meta.url), `${root}/examples/custom-ui`, { recursive: true });
-    // 假 Codex 在子进程里按项目配置装配工具，必须与服务端选择同一个 Agent。
-    await writeFile(`${root}/config/runtime/project.json`, JSON.stringify({ agentDefinition: 'examples/custom-ui/agent.json' }));
-  }
-  if (workflows) {
-    const file = `${root}/agents/writing/agent.json`, definition = JSON.parse(await readFile(file, 'utf8'));
-    definition.agent.workflows = workflows; await writeFile(file, JSON.stringify(definition));
-  }
-  let backend; const streams = new Set(), requests = [];
+// 模仿 Caddy：/ui/ 托管网页静态文件，其余同源反向代理到节点；backend 在节点启动后才知道，用函数取。
+export async function uiProxy(root, backend) {
+  const streams = new Set(), requests = [];
   const security = {
     'content-security-policy': "default-src 'self'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer'
@@ -35,7 +25,7 @@ export async function webFixture(t, { workflows, vision = false, customUi = fals
       } catch { res.writeHead(404); res.end(); }
       return;
     }
-    const upstream = request(backend, { path: req.url, method: req.method, headers: req.headers }, response => {
+    const upstream = request(backend(), { path: req.url, method: req.method, headers: req.headers }, response => {
       res.writeHead(response.statusCode, response.headers); response.pipe(res);
       if (url.pathname === '/events') { streams.add(res); res.once('close', () => streams.delete(res)); }
     });
@@ -45,6 +35,23 @@ export async function webFixture(t, { workflows, vision = false, customUi = fals
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   cleanup(root, () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const url = `http://127.0.0.1:${server.address().port}`;
+  return { url, requests, dropStreams: () => { for (const stream of streams) stream.end(); } };
+}
+
+// Mimic Caddy's /ui mount and same-origin reverse proxy; never write an .env.
+export async function webFixture(t, { workflows, vision = false, customUi = false } = {}) {
+  const root = installToolFixture(tempRoot(t));
+  if (customUi) {
+    await cp(new URL('../examples/custom-ui/', import.meta.url), `${root}/examples/custom-ui`, { recursive: true });
+    // 假 Codex 在子进程里按项目配置装配工具，必须与服务端选择同一个 Agent。
+    await writeFile(`${root}/config/runtime/project.json`, JSON.stringify({ agentDefinition: 'examples/custom-ui/agent.json' }));
+  }
+  if (workflows) {
+    const file = `${root}/agents/writing/agent.json`, definition = JSON.parse(await readFile(file, 'utf8'));
+    definition.agent.workflows = workflows; await writeFile(file, JSON.stringify(definition));
+  }
+  let backend;
+  const { url, requests, dropStreams } = await uiProxy(root, () => backend);
   const cli = `${root}/mock-codex.mjs`;
   // 自带前端示例不授权工具，假 Codex 的发现结果也必须按同一份定义过滤。
   const mockSource = customUi ? mock.replace('const registry=await createToolService(dirname(fileURLToPath(import.meta.url)));',
@@ -64,5 +71,5 @@ const registry=await createToolService(root,{agent:new AgentDefinition(root)});`
   };
   const app = await startAgentServer({ config, cli, dataFactory, log: () => {} }); backend = app.url;
   cleanup(root, () => app.close());
-  return { url, app, requests, dropStreams: () => { for (const stream of streams) stream.end(); } };
+  return { url, app, requests, dropStreams };
 }
