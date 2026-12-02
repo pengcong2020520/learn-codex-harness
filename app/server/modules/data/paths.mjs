@@ -16,6 +16,8 @@ export function resourcePath(value) {
     );
   return value;
 }
+// 工作区约定目录按 Agent 换算：非默认 Agent 的 pathPrefix 是 agents/<id>，默认 Agent 为空、原样返回。
+export const scopedPath = (pathPrefix, relative) => pathPrefix ? `${pathPrefix}/${resourcePath(relative)}` : resourcePath(relative);
 export function validateKnowledgeBindings(bindings = {}) {
   const roots = [];
   for (const [id, binding] of Object.entries(bindings)) {

@@ -14,6 +14,9 @@ const coversPrivateHome = (workspace, value) => {
   return !parts.length || parts[0].toLowerCase() === AGENT_HOMES || parts.every(part => part === "..");
 };
 
+// 节点只在 /app/ 提供默认 Agent 的自带前端；其他 Agent 的前端不知道请求该带哪个 Agent，暂不提供入口。
+export const NON_DEFAULT_UI = "自带前端只对默认 Agent 提供入口；这个 Agent 在网页里使用通用对话页。";
+
 function registryEntry(definition) {
   const ontology = definition.definition.schemaVersion === "1.3";
   return Object.freeze({ id: definition.definition.agent.id, definition,
@@ -48,6 +51,7 @@ function loadEntry(root, requested, index, defaultId, configFile) {
   try {
     // 默认 Agent 沿用用户工作区原有路径；其他 Agent 的资料与产物都在 agents/<id>/ 下（M2）。
     const definition = new AgentDefinition(root, file, { pathPrefix: id === defaultId ? null : agentPathPrefix(id) });
+    if (id !== defaultId && definition.definition.agent.ui) definition.warnings.push(NON_DEFAULT_UI);
     return registryEntry(definition);
   } catch (error) { throw new Error(`${agentLabel(root, file, id)} 装载失败：${error.message} 请修正该 Agent 定义。`); }
 }

@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { uploadInfo } from "../../../shared/uploads.mjs";
+import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
 import { randomUUID } from "node:crypto";
 import { applySessionEvent, isSessionEvent } from "../../../shared/session-events.mjs";
 
@@ -25,7 +26,7 @@ const HELP = `普通文字：提交普通队列；可连续输入，不必等待
 /files              列出 outputs/ 文件
 /open <路径>        获取 10 分钟有效的预览地址
 /upload <本地路径> [保存名]  上传文件（路径含空格时用双引号）
-/attach <inputs/uploads/路径>  加入下一条消息的附件（最多 4 个）
+/attach <${UPLOADS_DIR}/路径>  加入下一条消息的附件（最多 4 个）
 /help               查看帮助
 /exit               仅退出客户端，服务端任务继续运行`;
 
@@ -174,7 +175,7 @@ export async function runChat(api, terminal) {
     if (/^\/upload(?:\s|$)/.test(text)) {
       const match = text.match(/^\/upload\s+(?:"([^"]+)"|(\S+))(?:\s+(\S+))?$/);
       if (!match) return terminal.write('用法：/upload <本地路径> [保存名]；路径含空格时用双引号。');
-      const local = match[1] || match[2], locator = `inputs/uploads/${match[3] || path.basename(local)}`, info = uploadInfo(locator);
+      const local = match[1] || match[2], locator = `${UPLOADS_DIR}/${match[3] || path.basename(local)}`, info = uploadInfo(locator);
       const file = await open(local, 'r');
       let content;
       try {

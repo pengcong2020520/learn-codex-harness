@@ -7,6 +7,7 @@ import { Repository } from "./repository.mjs";
 import { transaction } from "./database.mjs";
 import { MAX_MEDIA_BYTES, mediaFormat, createFileTools } from "./files.mjs";
 import { AppError } from "../../../shared/errors.mjs";
+import { DRAFTS_DIR } from "../../../shared/workspace.mjs";
 
 const hash = (content) => createHash("sha256").update(content).digest("hex");
 const covers = (root, file) => file === root || file.startsWith(root + "/");
@@ -17,9 +18,10 @@ const safeId = (id) => {
 
 // One access boundary for path reads, ID reads, lineage and future search consumers.
 export class Resources extends Repository {
-  constructor(pool, scope, { files, sources, outputs, policy, blobDir, gate }) {
+  // pathScope 把草稿等约定目录换算成当前 Agent 的实际目录；构造参数 scope 是实例与用户的数据范围，两者无关。
+  constructor(pool, scope, { files, sources, outputs, policy, blobDir, gate, pathScope = relative => relative }) {
     super(pool, scope);
-    Object.assign(this, { files, sources, outputs, blobDir, gate });
+    Object.assign(this, { files, sources, outputs, blobDir, gate, pathScope });
     // 多 Agent：资料范围随调用时的 Agent 变化（非默认 Agent 带 agents/<id>/ 前缀），每次按 policy 读取。
     if (policy) Object.defineProperties(this, { sources: { get: () => policy.sources }, outputs: { get: () => policy.outputs } });
     fs.mkdirSync(blobDir, { recursive: true, mode: 0o700 });
@@ -273,12 +275,12 @@ export class Resources extends Repository {
     return { ...result, entries };
   }
   async write_draft(args) {
-    this.gate?.check('draft', { path: `inputs/drafts/${args.name}` });
-    this.source(`inputs/drafts/${args.name}`, 'read');
+    this.gate?.check('draft', { path: `${this.pathScope(DRAFTS_DIR)}/${args.name}` });
+    this.source(`${this.pathScope(DRAFTS_DIR)}/${args.name}`, 'read');
     return this.files.write_draft(args);
   }
   async read_draft(args) {
-    this.source(`inputs/drafts/${args.name}`, 'read');
+    this.source(`${this.pathScope(DRAFTS_DIR)}/${args.name}`, 'read');
     return this.files.read_draft(args);
   }
   async write_upload(args) {

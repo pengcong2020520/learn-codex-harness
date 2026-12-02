@@ -274,7 +274,7 @@ npm run cluster -- status
 | --- | --- | --- |
 | `AGENT_PORT` | `4317` | 调整宿主回环入口端口；同步 origin 和 CLI 的 `AGENT_SERVER_URL` |
 | `AGENT_ALLOWED_ORIGINS` | 本机 `127.0.0.1`、`localhost` 的 `4317` origin；填写域名时追加 HTTPS origin | 网页使用域名或不同端口 |
-| `AGENT_DEFINITION` | `agents/studio/agent.json` | 切换自己的 Agent 包 |
+| `AGENT_DEFINITION` | `agents/studio/agent.json` | 切换自己的 Agent 包；留空则按 `config/runtime/project.json`（多 Agent 必须留空） |
 | `CODEX_MODEL` | `deepseek/deepseek-flash` | 选用模型目录中用途含 `chat` 的模型；优先用 `npm run setup -- --reconfigure-model` |
 | `CODEX_MODEL_CATALOG_ENABLED` | `true` | 使用网关模型目录时保持开启 |
 | 对应服务商 Key，如 `DEEPSEEK_API_KEY`、`KIMI_API_KEY` | 未填写者为空 | 开通或轮换服务商访问；可用 Key 名见 [config/models.json](config/models.json)，只在配置中保存 |

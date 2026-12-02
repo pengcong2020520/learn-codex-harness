@@ -5,7 +5,7 @@ import { validateEffort } from "../gateway/router.mjs";
 import { readCompatibility } from "./upgrade.mjs";
 import { selectAgentFile } from "./selection.mjs";
 import { CONTRACTS, digest, modelContract, knowledgeModeContract, compatibleRecordedV2 } from "./contracts.mjs";
-import { resourcePath, covers, validateKnowledgeBindings } from "../data/paths.mjs";
+import { resourcePath, covers, validateKnowledgeBindings, scopedPath } from "../data/paths.mjs";
 export { resourcePath } from "../data/paths.mjs";
 import path from "node:path";
 import { loadRole } from "../role/index.mjs";
@@ -99,7 +99,7 @@ export class AgentDefinition {
     this.execution = Object.hasOwn(bindings.executions, agent.executionRef) ? bindings.executions[agent.executionRef] : null;
     if (!this.execution) throw new Error(`缺少执行策略：${agent.executionRef}`);
     this.pathPrefix = pathPrefix;
-    const scoped = value => pathPrefix ? `${pathPrefix}/${resourcePath(value)}` : resourcePath(value);
+    const scoped = value => this.scope(value);
     this.warnings = []; this.skills = []; this.sources = [];
     for (const binding of agent.dataBindings) {
       const source = Object.hasOwn(bindings.sources, binding.sourceRef) ? bindings.sources[binding.sourceRef] : null;
@@ -180,6 +180,8 @@ export class AgentDefinition {
     }
   }
   allowsTool(name) { this.assertCurrent(); return this.definition.agent.tools.allow.includes(name); }
+  // 工作区约定目录（上传、草稿、产物根）按本 Agent 换算：非默认 Agent 加 agents/<id>/ 前缀，其他原样。
+  scope(relative) { return scopedPath(this.pathPrefix, relative); }
   configure(config, runtime) {
     this.runtime = runtime;
     config.agent = this;

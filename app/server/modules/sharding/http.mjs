@@ -1,4 +1,7 @@
 import { uploadInfo } from "../../../shared/uploads.mjs";
+import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
+import { scopedPath } from "../data/paths.mjs";
+import { agentPathPrefix, validAgentId } from "../runtimes/directories.mjs";
 import { verifyPreview } from '../http/previews.mjs';
 import { rateChecked } from '../deployment/index.mjs';
 import { assertAllowedOrigin } from "../config/origins.mjs";
@@ -19,6 +22,13 @@ import { exportTree, importTree } from './transfer.mjs';
 import { RuntimeStore } from '../runtimes/store.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 
+// 分片前置层还没选 Agent，只为限制正文大小：路径须在默认 Agent 或某个 agents/<id>/ 的上传目录下；
+// 上传目录是否属于本次请求的 Agent，由节点按请求的 Agent 核对。
+export function uploadBodyLimit(locator) {
+  const directory = typeof locator === 'string' ? locator.slice(0, Math.max(0, locator.lastIndexOf('/'))) : '', agentId = directory.split('/')[1];
+  const scoped = validAgentId(agentId) && directory === scopedPath(agentPathPrefix(agentId), UPLOADS_DIR);
+  return uploadInfo(locator, scoped ? directory : UPLOADS_DIR).limit;
+}
 export function installInternalClient(runtime) {
   runtime.call = async (address, pathname, body, authorization) => {
     const response = await fetch(new URL(pathname, address), { method: 'POST', redirect: 'error',
@@ -288,7 +298,7 @@ export function createShardedHandler(coordination, service, runtime, control) {
       if (request.method === 'PUT' && pathname === '/workspace/files') {
         service.app.http.limits.request(identity.userId, request.socket?.remoteAddress || 'unknown');
         request[rateChecked] = true;
-        try { bodyLimit = uploadInfo(new URL(request.url, 'http://localhost').searchParams.get('path')).limit; }
+        try { bodyLimit = uploadBodyLimit(new URL(request.url, 'http://localhost').searchParams.get('path')); }
         catch (error) { throw new AppError(error.message, 400); }
       }
       if (request.method === 'PUT' && pathname === '/workspace/drafts') {

@@ -186,7 +186,7 @@ services:
       AGENT_NODE_A_DB_PASSWORD: ${AGENT_NODE_A_DB_PASSWORD:-}
       AGENT_NODE_B_DB_PASSWORD: ${AGENT_NODE_B_DB_PASSWORD:-}
       AGENT_NODE_C_DB_PASSWORD: ${AGENT_NODE_C_DB_PASSWORD:-}
-      AGENT_DEFINITION: ${AGENT_DEFINITION:-agents/studio/agent.json}
+      AGENT_DEFINITION: ${AGENT_DEFINITION:-}
     volumes:
       - type: bind
         source: ./.env
@@ -316,7 +316,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
       CODEX_MODEL_CATALOG_ENABLED: "true"
       CODEX_MODEL: ${CODEX_MODEL:-kimi/kimi-k2.7-code}
-      AGENT_DEFINITION: ${AGENT_DEFINITION:-agents/studio/agent.json}
+      AGENT_DEFINITION: ${AGENT_DEFINITION:-}
       AGENT_WEB_SEARCH: ${AGENT_WEB_SEARCH:-auto}
       AGENT_MAX_CONCURRENT_TURNS: ${AGENT_MAX_CONCURRENT_TURNS:-2}
       AGENT_MAX_QUEUED: ${AGENT_MAX_QUEUED:-200}
