@@ -66,6 +66,21 @@ test('设计工作室按 1.3 本体装配：角色与全部 Skill 通过本体�
   assert.deepEqual(agent.delegates, []);
 });
 
+test('示例团队按 1.3 本体装配：角色与 Skill 通过本体检查，两个出口都开放', () => {
+  for (const id of ['product', 'designer', 'developer']) {
+    const file = path.join(appRoot, `examples/web-team/${id}/agent.json`);
+    assert.deepEqual(errors(file), [], id);
+    const agent = new AgentDefinition(appRoot, file);
+    assert.equal(agent.definition.schemaVersion, '1.3');
+    assert.equal(agent.definition.agent.id, id);
+    assert.deepEqual(roleProblems(agent.role), [], id);
+    assert.equal(agent.skills.length, agent.definition.agent.skills.length);
+    for (const skill of agent.skills) assert.deepEqual(skillProblems(fs.readFileSync(skill.path, 'utf8')), [], skill.id);
+    assert.deepEqual(agent.exits, { chat: true, post: true });
+    assert.match(agent.identity.color, /^#[0-9A-F]{6}$/);
+  }
+});
+
 test('1.3 缺少可选 Skill 时保留降级警告且不检查内容', t => {
   const file = copyPackage(t);
   editDefinition(file, value => { value.agent.skills[1].required = false; });

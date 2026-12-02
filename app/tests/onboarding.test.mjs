@@ -7,7 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
 import { newAgent } from '../scripts/agent-new.mjs';
 import { checkAgent } from '../scripts/agent-check.mjs';
-import { useAgent } from '../scripts/agent-use.mjs';
+import { useAgent, useAgents } from '../scripts/agent-use.mjs';
+import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
+import { PROJECT_FILE } from '../server/modules/agents/selection.mjs';
 import { checkProductionFiles as checkProduction, formatProductionChecks } from '../scripts/production-check.mjs';
 
 function fixture(t) {
@@ -119,6 +121,92 @@ test('agent:use 多行目标定义停止核对，空配置可追加并收紧权�
   useAgent('sample', { root, log() {} });
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(fs.readFileSync(file, 'utf8'), `AGENT_DEFINITION='${sample}'\n`);
+});
+
+const projectFile = root => path.join(root, PROJECT_FILE);
+const runtimeFiles = root => fs.readdirSync(path.dirname(projectFile(root))).sort();
+
+test('agent:use 列出多个 Agent：写注册表、第一个为默认、清空 AGENT_DEFINITION', t => {
+  const { root } = fixture(t), file = path.join(root, '.env'), logs = [];
+  fs.writeFileSync(file, `EXTRA='fixture-private-value'\nAGENT_DEFINITION='${sample}'\nTAIL=fixture-tail\n`, { mode: 0o600 });
+  useAgents(['examples/web-team/product/agent.json', 'sample'], { root, log: line => logs.push(line) });
+  assert.deepEqual(JSON.parse(fs.readFileSync(projectFile(root), 'utf8')), { agentDefinitions: ['examples/web-team/product/agent.json', sample], defaultAgent: 'product' });
+  assert.equal(fs.readFileSync(file, 'utf8'), "EXTRA='fixture-private-value'\nAGENT_DEFINITION=''\nTAIL=fixture-tail\n");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(/fixture-private-value|fixture-tail/.test(logs.join('\n')), false);
+  assert.match(logs.join('\n'), /2 个 Agent，默认 Agent 为 product[\s\S]*npm run up/);
+  const registry = loadAgentRegistry(root);
+  assert.equal(registry.isMulti, true);
+  assert.deepEqual(registry.list().map(entry => entry.id), ['product', 'sample']);
+  assert.equal(registry.defaultAgent.definition.agent.id, 'product');
+  assert.deepEqual(runtimeFiles(root), ['project.json']);
+});
+
+test('agent:use 采用注册表文件；示例团队整体与逐个检查都没有错误', t => {
+  const { root } = fixture(t), file = path.join(root, '.env');
+  fs.writeFileSync(file, '', { mode: 0o600 });
+  assert.deepEqual(errors(checkAgent('examples/web-team/project.json', { root })), []);
+  for (const id of ['product', 'designer', 'developer']) assert.deepEqual(errors(checkAgent(`examples/web-team/${id}/agent.json`, { root })), [], id);
+  useAgents(['examples/web-team/project.json'], { root, log() {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(projectFile(root), 'utf8')), JSON.parse(fs.readFileSync(path.join(root, 'examples/web-team/project.json'), 'utf8')));
+  assert.equal(parseEnv(fs.readFileSync(file, 'utf8')).AGENT_DEFINITION, '');
+  const registry = loadAgentRegistry(root);
+  assert.deepEqual(registry.list().map(entry => entry.id), ['product', 'designer', 'developer']);
+  assert.equal(registry.defaultAgent.definition.agent.id, 'product');
+});
+
+test('agent:use 注册表检查不通过时不改 project.json 和 .env，并给出定位', t => {
+  const { root } = fixture(t), file = path.join(root, '.env');
+  fs.writeFileSync(file, `PRIVATE=fixture-sensitive\nAGENT_DEFINITION='${sample}'\n`, { mode: 0o600 });
+  const before = [fs.readFileSync(file), fs.readFileSync(projectFile(root))], files = runtimeFiles(root);
+  const designer = path.join(root, 'examples/web-team/designer/agent.json');
+  const closed = JSON.parse(fs.readFileSync(designer, 'utf8')); closed.agent.exits.chat = false;
+  fs.writeFileSync(designer, JSON.stringify(closed));
+  for (const [requested, reason] of [[['sample', 'sample'], /id 重复/], [['examples/web-team/designer/agent.json', 'sample'], /关闭了对话出口/],
+    [['agents/missing/agent.json', 'sample'], /错误：Agent 第 1 项 · agents\/missing\/agent\.json/]]) {
+    const logs = [];
+    assert.throws(() => useAgents(requested, { root, log: line => logs.push(line) }), /未修改配置/);
+    assert.match(logs.join('\n'), reason);
+    assert.equal(logs.join('\n').includes('fixture-sensitive'), false);
+    assert.deepEqual([fs.readFileSync(file), fs.readFileSync(projectFile(root))], before);
+    assert.deepEqual(runtimeFiles(root), files);
+  }
+  fs.unlinkSync(file);
+  assert.throws(() => useAgents(['examples/web-team/project.json'], { root, log() {} }), /缺少 \.env[\s\S]*npm run setup/);
+  assert.deepEqual(fs.readFileSync(projectFile(root)), before[1]);
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('agent:use 注册表文件出错时按该文件定位；project.json 是链接时拒绝写入', t => {
+  const { root } = fixture(t), file = path.join(root, '.env');
+  fs.writeFileSync(file, `AGENT_DEFINITION='${sample}'\n`, { mode: 0o600 });
+  const team = path.join(root, 'examples/web-team/project.json'), value = JSON.parse(fs.readFileSync(team, 'utf8'));
+  fs.writeFileSync(team, JSON.stringify({ ...value, defaultAgent: 'nobody' }));
+  const logs = [], before = fs.readFileSync(projectFile(root));
+  assert.throws(() => useAgents(['examples/web-team/project.json'], { root, log: line => logs.push(line) }), /未修改配置/);
+  assert.match(logs.join('\n'), /examples\/web-team\/project\.json 的 defaultAgent nobody/);
+  assert.equal(logs.join('\n').includes(`${PROJECT_FILE} 的`), false);
+  assert.deepEqual(fs.readFileSync(projectFile(root)), before);
+  fs.writeFileSync(team, JSON.stringify(value));
+  const original = path.join(root, 'config/runtime/shared-project.json');
+  fs.renameSync(projectFile(root), original); fs.symlinkSync('shared-project.json', projectFile(root));
+  assert.throws(() => useAgents(['examples/web-team/project.json'], { root, log() {} }), /符号链接或硬链接/);
+  assert.equal(fs.lstatSync(projectFile(root)).isSymbolicLink(), true);
+  assert.deepEqual(fs.readFileSync(original), before);
+  fs.unlinkSync(projectFile(root)); fs.linkSync(original, projectFile(root));
+  assert.throws(() => useAgents(['examples/web-team/project.json'], { root, log() {} }), /符号链接或硬链接/);
+  assert.deepEqual(fs.readFileSync(original), before);
+  assert.equal(parseEnv(fs.readFileSync(file, 'utf8')).AGENT_DEFINITION, sample);
+});
+
+test('agent:use 只给一个 Agent 时仍按单 Agent 写 .env，不改 project.json', t => {
+  const { root } = fixture(t), file = path.join(root, '.env');
+  fs.writeFileSync(file, '', { mode: 0o600 });
+  const before = fs.readFileSync(projectFile(root));
+  useAgents(['sample'], { root, log() {} });
+  assert.equal(parseEnv(fs.readFileSync(file, 'utf8')).AGENT_DEFINITION, sample);
+  assert.deepEqual(fs.readFileSync(projectFile(root)), before);
+  assert.throws(() => useAgents([], { root }), /用法/);
 });
 
 test('agent:check 角色与 Skill 的符号链接被拒绝，修改后的角色不再提示占位', t => {

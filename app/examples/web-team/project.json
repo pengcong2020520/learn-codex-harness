@@ -1,0 +1,8 @@
+{
+  "agentDefinitions": [
+    "examples/web-team/product/agent.json",
+    "examples/web-team/designer/agent.json",
+    "examples/web-team/developer/agent.json"
+  ],
+  "defaultAgent": "product"
+}

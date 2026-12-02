@@ -140,7 +140,7 @@ export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 
     rows.push(...checkAgent(requested, { root, project: false }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
   }
   try {
-    const registry = loadAgentRegistry(root, { projectFile });
+    const registry = loadAgentRegistry(root, { projectFile, config: project });
     for (const { id, definition } of registry.list()) if (definition.warnings.includes(NON_DEFAULT_UI))
       rows.push({ id: `ui-${id}`, level: 'warning', title: `Agent ${id} · agent.ui`, detail: NON_DEFAULT_UI,
         fix: '需要自带前端时把它设为 defaultAgent；否则可删除 agent.ui。' });
