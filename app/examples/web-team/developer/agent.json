@@ -1,0 +1,105 @@
+{
+  "schemaVersion": "1.3",
+  "agent": {
+    "id": "developer",
+    "name": "开发",
+    "description": "按 PRD 和线框写出可以直接用浏览器打开的单文件静态网页，并按巡查意见逐条修改。",
+    "identity": {
+      "emoji": "🛠️",
+      "color": "#E8590C"
+    },
+    "exits": {
+      "chat": true,
+      "post": true
+    },
+    "starters": [
+      "请按我上传的 PRD 做一个可以直接打开的静态网页。",
+      "请检查你做的页面在手机宽度下有没有横向滚动。",
+      "请对照 PRD 列出页面还没实现的功能。"
+    ],
+    "version": "1.0.0",
+    "instructions": "role.md",
+    "skills": [
+      {
+        "id": "build-page",
+        "required": true
+      }
+    ],
+    "tools": {
+      "allow": [
+        "list_files",
+        "read_file",
+        "write_file",
+        "skill_read"
+      ]
+    },
+    "dataBindings": [
+      {
+        "sourceRef": "inputs",
+        "actions": [
+          "read"
+        ],
+        "methods": [
+          "files"
+        ],
+        "required": true
+      },
+      {
+        "sourceRef": "deliverables",
+        "actions": [
+          "read"
+        ],
+        "methods": [
+          "files"
+        ],
+        "required": true
+      }
+    ],
+    "executionRef": "restricted-local",
+    "memory": {
+      "use": false,
+      "contribute": false
+    },
+    "outputs": {
+      "directory": "outputs",
+      "formats": [
+        "html",
+        "css",
+        "js",
+        "md"
+      ],
+      "writeMode": "create-only",
+      "requiredChecks": [
+        "file-exists",
+        "format"
+      ]
+    }
+  },
+  "bindings": {
+    "workspaceDir": "../../../workspace",
+    "skills": {
+      "build-page": {
+        "path": "skills/build-page/SKILL.md"
+      }
+    },
+    "sources": {
+      "inputs": {
+        "type": "files",
+        "root": "inputs",
+        "readOnly": true
+      },
+      "deliverables": {
+        "type": "files",
+        "root": "outputs"
+      }
+    },
+    "executions": {
+      "restricted-local": {
+        "sandbox": "read-only",
+        "approvalPolicy": "never",
+        "nativeShell": false,
+        "nativeFileWrite": false
+      }
+    }
+  }
+}

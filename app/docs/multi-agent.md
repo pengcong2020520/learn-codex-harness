@@ -13,7 +13,18 @@
 }
 ```
 
-`defaultAgent` 填 Agent 的 `agent.id`。设置了 `AGENT_DEFINITION` 时仍按单 Agent 运行；Compose 部署要在 `.env` 里把 `AGENT_DEFINITION` 留空，`project.json` 才生效。运行 `npm run agent:check -- config/runtime/project.json` 会逐个检查 Agent，并检查下面这些约束：
+`defaultAgent` 填 Agent 的 `agent.id`。设置了 `AGENT_DEFINITION` 时仍按单 Agent 运行；Compose 部署要在 `.env` 里把 `AGENT_DEFINITION` 留空，`project.json` 才生效。
+
+也可以用命令写注册表，不用手改这两个文件：
+
+```bash
+npm run agent:use -- <默认 Agent> <其他 Agent>…      # 每项是 agents/ 下的包名或 agent.json 路径，第一个是默认 Agent
+npm run agent:use -- examples/web-team/project.json   # 直接采用一份写好的注册表
+```
+
+命令先做与 `agent:check` 相同的检查，不通过时打印定位、不改任何文件；通过后写入 `config/runtime/project.json`，再把 `.env` 的 `AGENT_DEFINITION` 留空。只给一个 Agent 时仍是单 Agent 切换。示例见 [小网页团队](../examples/web-team/README.md)。
+
+运行 `npm run agent:check -- config/runtime/project.json` 会逐个检查 Agent，并检查下面这些约束：
 
 - id 不能重复，`defaultAgent` 必须在列表里，并开放对话出口（`exits.chat`）；
 - 所有 Agent 的 `bindings.workspaceDir` 指向同一个工作区；

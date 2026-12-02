@@ -63,7 +63,8 @@ export function knowledgeAgent(registry, kbId) {
   return (found || registry.defaultAgent).definition.agent.id;
 }
 
-export function loadAgentRegistry(root, { requested, projectFile } = {}) {
+// config：直接检查传入的注册表对象（agent:use 写入前校验候选列表），报错仍以 projectFile 定位。
+export function loadAgentRegistry(root, { requested, projectFile, config: provided } = {}) {
   const configFile = projectFile ? path.relative(root, path.resolve(root, projectFile)) : defaultConfigFile;
   // 环境选择仍沿用旧选择器，优先级高于 project.json 的多 Agent 声明。
   if (requested?.trim()) {
@@ -71,9 +72,11 @@ export function loadAgentRegistry(root, { requested, projectFile } = {}) {
     const entry = registryEntry(definition);
     return Object.freeze({ isMulti: false, defaultAgent: definition, get: id => id === entry.id ? entry : undefined, list: () => [entry] });
   }
-  let config;
-  try { config = projectFile ? JSON.parse(fs.readFileSync(path.resolve(root, projectFile), "utf8")) : readAgentSelection(root); }
-  catch { throw new Error(`${configFile} 无法读取或不是有效 JSON，请检查路径、权限和 JSON 语法。`); }
+  let config = provided;
+  if (config === undefined) {
+    try { config = projectFile ? JSON.parse(fs.readFileSync(path.resolve(root, projectFile), "utf8")) : readAgentSelection(root); }
+    catch { throw new Error(`${configFile} 无法读取或不是有效 JSON，请检查路径、权限和 JSON 语法。`); }
+  }
   if (!config || typeof config !== "object" || Array.isArray(config))
     throw new Error(`${configFile} 必须是配置对象，请声明 agentDefinition 或 agentDefinitions。`);
   if (!Object.hasOwn(config, "agentDefinitions")) {

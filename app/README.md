@@ -152,7 +152,7 @@ npm run agent:new -- my-agent
 
 确认点支持继续到下一步、按意见修改当前步、结束任务；同一步最多重做 10 次，修改时保留已确认部分，产物使用新文件名。网页在步骤等待确认（`waiting`）时显示“继续”“修改”“结束”，点击“修改”填写意见，并可查看本步已重做次数；模型主动提议的任务（`proposed`）只有“继续”“结束”两个动作；命令行使用 `/confirm [补充说明]`、`/revise <意见>`、`/reject`。
 
-`outputs.formats` 支持 `md`、`txt`、`html`、`png`、`jpeg`、`webp`、`mp4`；HTML 沿用文本大小上限与只能新建规则，格式检查要求可解析并包含 `html` 或 `body` 元素。
+`outputs.formats` 支持 `md`、`txt`、`html`、`json`、`js`、`css`、`png`、`jpeg`、`webp`、`mp4`（`json`、`js`、`css` 只用于产物目录）；HTML 沿用文本大小上限与只能新建规则，格式检查要求可解析并包含 `html` 或 `body` 元素。
 
 ### 知识库：绑定原始资料与 Wiki
 
@@ -162,7 +162,7 @@ npm run agent:new -- my-agent
 
 ### 一个部署放多个 Agent
 
-在 `config/runtime/project.json` 里写 `agentDefinitions`（1–8 个 Agent 文件）和 `defaultAgent`，同一个部署就能同时提供多个 Agent。每个用户与每个 Agent 各有一个 Codex 进程和私有目录，会话创建时选定 Agent，之后都回到这个 Agent。默认 Agent 继承原来的会话与文件；其他 Agent 的资料与产物放在用户工作区的 `agents/<id>/` 下。配置、接口与限制见 [多 Agent 说明](docs/multi-agent.md)。
+在 `config/runtime/project.json` 里写 `agentDefinitions`（1–8 个 Agent 文件）和 `defaultAgent`，同一个部署就能同时提供多个 Agent。每个用户与每个 Agent 各有一个 Codex 进程和私有目录，会话创建时选定 Agent，之后都回到这个 Agent。默认 Agent 继承原来的会话与文件；其他 Agent 的资料与产物放在用户工作区的 `agents/<id>/` 下。用 `npm run agent:use -- <默认 Agent> <其他 Agent>…` 写入注册表，示例见 [小网页团队](examples/web-team/README.md)；配置、接口与限制见 [多 Agent 说明](docs/multi-agent.md)。
 
 ## 日常运维
 
@@ -308,11 +308,11 @@ Codex App Server 负责原生执行循环；脚手架在外层提供常驻服务
 - 角色评测的在线执行器尚未适配当前多用户与集群运行方式，不能把已有评测命令当作脚手架上线验收。
 - 管理员网页尚未实现；账号维护使用上述命令。
 - 当前按用户隔离进程、uid 与文件目录；按用户的容器级隔离属于生产加固工作。
-- 多 Agent 需要 PostgreSQL；网页还没有 Agent 切换，非默认 Agent 暂不能上传文件和预览 HTML，见 [多 Agent 说明](docs/multi-agent.md#当前限制)。
+- 多 Agent 需要 PostgreSQL；命令行客户端只连默认 Agent，非默认 Agent 的自带前端暂不提供入口，见 [多 Agent 说明](docs/multi-agent.md#当前限制)。
 
 ## 上传 PRD 与参考图
 
-网页输入框旁的「上传」按钮会把文件保存到当前用户工作区的 `inputs/uploads/`，并加入待发送附件。附件标签上的「×」只从下一条消息中移除附件，已上传文件仍保留。每条消息最多 4 个附件；发送时仍需填写文字要求。上传成功后，可在产物面板的 `inputs/` 下查看文件和预览图片。
+网页输入框旁的「上传」按钮会把文件保存到当前用户工作区的 `inputs/uploads/`（多 Agent 时非默认 Agent 在 `agents/<id>/inputs/uploads/`），并加入待发送附件。附件标签上的「×」只从下一条消息中移除附件，已上传文件仍保留。每条消息最多 4 个附件；发送时仍需填写文字要求。上传成功后，可在产物面板的 `inputs/` 下查看文件和预览图片。
 
 命令行先上传，再加入下一条消息：
 
