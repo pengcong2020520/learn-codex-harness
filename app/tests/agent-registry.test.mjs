@@ -25,6 +25,8 @@ function projectRoot(t) {
   fs.mkdirSync(path.join(root, 'workspace'), { recursive: true });
   fs.cpSync(path.join(app, 'tests/fixtures/registry'), path.join(root, 'tests/fixtures/registry'), { recursive: true });
   fs.cpSync(path.join(app, 'agents/studio'), path.join(root, 'agents/studio'), { recursive: true });
+  // 1.2 有效出口要用仍是 1.2 的包核对；工作室已是 1.3。
+  fs.cpSync(path.join(app, 'examples/writing-assistant'), path.join(root, 'examples/writing-assistant'), { recursive: true });
   fs.copyFileSync(path.join(app, 'config/models.json'), path.join(root, 'config/models.json'));
   write(root, 'config/runtime/project.json', fixtureProject);
   return root;
@@ -45,7 +47,7 @@ function registryError(root, pattern) {
 
 test('单 Agent 旧配置与环境覆盖仍由 selectAgentFile 选择', t => {
   const root = projectRoot(t);
-  write(root, 'config/runtime/project.json', { agentDefinition: 'agents/studio/agent.json' });
+  write(root, 'config/runtime/project.json', { agentDefinition: 'examples/writing-assistant/agent.json' });
   const old = loadAgentRegistry(root);
   assert.equal(old.isMulti, false);
   assert.equal(old.defaultAgent.file, selectAgentFile(root));
@@ -53,14 +55,14 @@ test('单 Agent 旧配置与环境覆盖仍由 selectAgentFile 选择', t => {
   assert.deepEqual(old.list()[0].exits, { chat: true, post: false });
   assert.deepEqual(old.list()[0].delegates, []);
   write(root, 'config/runtime/project.json', fixtureProject);
-  const override = loadAgentRegistry(root, { requested: 'agents/studio/agent.json' });
+  const override = loadAgentRegistry(root, { requested: 'examples/writing-assistant/agent.json' });
   assert.equal(override.isMulti, false);
-  assert.equal(override.defaultAgent.file, selectAgentFile(root, 'agents/studio/agent.json'));
+  assert.equal(override.defaultAgent.file, selectAgentFile(root, 'examples/writing-assistant/agent.json'));
   assert.deepEqual(override.list()[0].exits, { chat: true, post: false });
   assert.deepEqual(override.list()[0].delegates, []);
   assert.equal(override.defaultAgent.exits.post, true);
   assert.equal(selectDefaultAgentFile(root), path.join(root, fixtureProject.agentDefinitions[0]));
-  assert.equal(loadServerConfig(root, { AGENT_DEFINITION: 'agents/studio/agent.json' }).agentFile, override.defaultAgent.file);
+  assert.equal(loadServerConfig(root, { AGENT_DEFINITION: 'examples/writing-assistant/agent.json' }).agentFile, override.defaultAgent.file);
 });
 
 test('project.json 缺失或无效时保留单 Agent 原报错', t => {
@@ -78,12 +80,12 @@ test('project.json 缺失或无效时保留单 Agent 原报错', t => {
 test('合格注册表保持声明顺序、默认项与 1.2 有效出口，且不改定义', t => {
   const root = projectRoot(t), registry = loadAgentRegistry(root);
   assert.equal(registry.isMulti, true);
-  assert.deepEqual(registry.list().map(entry => entry.id), ['alpha', 'beta', 'gamma', 'studio']);
+  assert.deepEqual(registry.list().map(entry => entry.id), ['alpha', 'beta', 'gamma', 'writing-assistant']);
   assert.equal(registry.defaultAgent, registry.get('alpha').definition);
   assert.equal(registry.get('missing'), undefined);
-  assert.deepEqual(registry.get('studio').exits, { chat: true, post: false });
-  assert.deepEqual(registry.get('studio').delegates, []);
-  assert.equal(registry.get('studio').definition.exits.post, true);
+  assert.deepEqual(registry.get('writing-assistant').exits, { chat: true, post: false });
+  assert.deepEqual(registry.get('writing-assistant').delegates, []);
+  assert.equal(registry.get('writing-assistant').definition.exits.post, true);
   const checks = checkAgent('config/runtime/project.json', { root });
   assert.equal(checks.filter(row => row.level === 'error').length, 0, formatAgentChecks(checks));
 });
@@ -108,7 +110,7 @@ test('配置字段、数量、默认项、重复 id 和缺失路径逐项报错'
 
 test('委派目标必须存在且有有效 post 出口', t => {
   const root = projectRoot(t);
-  for (const [target, pattern] of [['missing', /Agent alpha.*目标 missing.*不存在/], ['gamma', /Agent alpha.*目标 gamma.*post=false/], ['studio', /Agent alpha.*目标 studio.*post=false/]]) {
+  for (const [target, pattern] of [['missing', /Agent alpha.*目标 missing.*不存在/], ['gamma', /Agent alpha.*目标 gamma.*post=false/], ['writing-assistant', /Agent alpha.*目标 writing-assistant.*post=false/]]) {
     changeAgent(root, 'alpha', value => { value.agent.delegates = [target]; });
     registryError(root, pattern);
   }
