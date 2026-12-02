@@ -43,13 +43,26 @@ test('合格 1.3 包装配、字段只读、默认出口与静态检查', t => {
   assert.deepEqual(errors(file), []);
 });
 
-test('设计工作室 1.2 包仍可检查和装配', () => {
-  const file = path.join(appRoot, 'agents/studio/agent.json');
+test('1.2 示例包仍可检查和装配', () => {
+  const file = path.join(appRoot, 'examples/writing-assistant/agent.json');
   assert.deepEqual(errors(file), []);
   const agent = new AgentDefinition(appRoot, file);
   assert.equal(agent.definition.schemaVersion, '1.2');
   assert.equal(agent.identity, null);
   assert.deepEqual(agent.exits, { chat: true, post: true });
+  assert.deepEqual(agent.delegates, []);
+});
+
+test('设计工作室按 1.3 本体装配：角色与全部 Skill 通过本体检查，只开放对话出口', () => {
+  const file = path.join(appRoot, 'agents/studio/agent.json');
+  assert.deepEqual(errors(file), []);
+  const agent = new AgentDefinition(appRoot, file);
+  assert.equal(agent.definition.schemaVersion, '1.3');
+  assert.deepEqual(roleProblems(agent.role), []);
+  assert.equal(agent.skills.length, agent.definition.agent.skills.length);
+  for (const skill of agent.skills) assert.deepEqual(skillProblems(fs.readFileSync(skill.path, 'utf8')), [], skill.id);
+  assert.equal(typeof agent.identity.emoji, 'string');
+  assert.deepEqual(agent.exits, { chat: true, post: false });
   assert.deepEqual(agent.delegates, []);
 });
 

@@ -1,9 +1,17 @@
 {
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "agent": {
     "id": "studio",
     "name": "Agent 设计工作室",
     "description": "引导管理员澄清需求、编写 PRD、确认线框与主题、完善交互原型，生成可核查的 Agent 代码包及本机开发、巡查和部署指引。",
+    "identity": {
+      "emoji": "🎨",
+      "color": "#3B5BDB"
+    },
+    "exits": {
+      "chat": true,
+      "post": false
+    },
     "version": "1.0.0",
     "instructions": "role.md",
     "ui": {
