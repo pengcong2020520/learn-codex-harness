@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseEnv } from 'node:util';
-import { newAgent } from '../scripts/agent-new.mjs';
+import { newAgent, PLACEHOLDER_SKILL } from '../scripts/agent-new.mjs';
+import { AgentDefinition } from '../server/modules/agents/index.mjs';
+import { roleProblems, skillProblems } from '../server/modules/agents/ontology.mjs';
 import { checkAgent } from '../scripts/agent-check.mjs';
 import { useAgent, useAgents } from '../scripts/agent-use.mjs';
 import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
@@ -43,6 +45,20 @@ test('agent:check 示例和骨架通过，占位角色与缺资料仅建议', t 
   const rows = checkAgent(sample, { root });
   assert.ok(rows.some(row => row.level === 'warning' && /角色仍是占位文字/.test(row.detail)));
   assert.ok(rows.some(row => row.level === 'warning' && /dataBindings/.test(row.title)));
+  assert.ok(rows.some(row => row.level === 'warning' && /task-guide/.test(row.title) && /通用方法/.test(row.detail)));
+});
+
+test('agent:new 生成 1.3 本体骨架：两个出口开放，角色与 Skill 通过本体检查，改写后不再提示', t => {
+  const { root } = fixture(t), directory = path.join(root, 'agents/sample');
+  const agent = new AgentDefinition(root, path.join(directory, 'agent.json'));
+  assert.equal(agent.definition.schemaVersion, '1.3');
+  assert.deepEqual(agent.exits, { chat: true, post: true });
+  assert.deepEqual(roleProblems(agent.role), []);
+  const skill = path.join(directory, 'skills/task-guide/SKILL.md');
+  assert.equal(fs.readFileSync(skill, 'utf8'), PLACEHOLDER_SKILL);
+  assert.deepEqual(skillProblems(PLACEHOLDER_SKILL), []);
+  fs.writeFileSync(skill, PLACEHOLDER_SKILL.replace('# 完成任务的通用方法', '# 整理客服答复'));
+  assert.equal(checkAgent(sample, { root }).some(row => /通用方法/.test(row.detail)), false);
 });
 
 for (const [name, change, field, fix] of [
@@ -272,6 +288,27 @@ for (const [name, change, id, level] of [
   assert.equal(rows.find(row => row.id === id).level, level);
   const output = formatProductionChecks(rows);
   for (const value of Object.values(f.env).filter(Boolean)) assert.equal(output.includes(value), false, '不得回显配置值');
+});
+
+test('production:check 多 Agent 部署检查整个注册表，非默认 Agent 出错也报', t => {
+  const f = productionFixture(t);
+  f.env.AGENT_DEFINITION = ''; f.write();
+  fs.writeFileSync(projectFile(f.root), JSON.stringify({ agentDefinitions: [sample, 'examples/web-team/designer/agent.json'], defaultAgent: 'sample' }));
+  assert.equal(checkProduction(f).find(row => row.id === 'agent').level, 'ok');
+  const designer = path.join(f.root, 'examples/web-team/designer/agent.json'), value = JSON.parse(fs.readFileSync(designer, 'utf8'));
+  value.agent.outputs.formats = ['pdf']; fs.writeFileSync(designer, JSON.stringify(value));
+  const row = checkProduction(f).find(item => item.id === 'agent');
+  assert.equal(row.level, 'error');
+  assert.match(formatProductionChecks([row]), /agent:check -- config\/runtime\/project\.json/);
+  // 设置了 AGENT_DEFINITION 时仍只按单 Agent 检查，注册表里的问题不影响。
+  f.env.AGENT_DEFINITION = sample; f.write();
+  assert.equal(checkProduction(f).find(item => item.id === 'agent').level, 'ok');
+  // 注册表本身无效或 project.json 读不出时都按未通过处理，不抛出。
+  f.env.AGENT_DEFINITION = ''; f.write();
+  for (const content of [JSON.stringify({ agentDefinitions: [], defaultAgent: 'sample' }), '{ 不是 JSON']) {
+    fs.writeFileSync(projectFile(f.root), content);
+    assert.equal(checkProduction(f).find(item => item.id === 'agent').level, 'error', content);
+  }
 });
 
 test('production:check 权限、缺文件与符号链接均报错，不跟随链接', t => {

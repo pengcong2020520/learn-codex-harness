@@ -102,7 +102,7 @@ Compose 模式下，CLI 凭据保存在 `app/.cli/credentials.json`（相对于�
 npm run agent:new -- my-agent
 ```
 
-名称为 2–32 位小写字母、数字或连字符，已有目录不会覆盖。命令生成并校验 `agents/my-agent/agent.json`、`role.md`、`skills/task-guide/SKILL.md` 和 `workflows/README.md`。编辑后运行 `npm run agent:check -- agents/my-agent/agent.json`，再运行 `npm run agent:use -- my-agent` 切换配置，最后运行 `npm run up`，新建会话使用它。上线前运行 `npm run production:check` 查看静态检查结果；它不验证真实登录、对话和服务可用性。
+名称为 2–32 位小写字母、数字或连字符，已有目录不会覆盖。命令生成并校验本体格式 1.3 的 `agents/my-agent/agent.json`、`role.md`（「## 立场」「## 规程」两节）、`skills/task-guide/SKILL.md`（触发条件、执行步骤、正反例、验收清单四节）和 `workflows/README.md`；骨架里的角色与 Skill 是通用写法，`agent:check` 会建议按业务改写。编辑后运行 `npm run agent:check -- agents/my-agent/agent.json`，再运行 `npm run agent:use -- my-agent` 切换配置（只给一个 id 会切回单 Agent；要和现有 Agent 一起提供，运行 `npm run agent:use -- <默认 Agent> my-agent`，见 [多 Agent 说明](docs/multi-agent.md)），最后运行 `npm run up`，新建会话使用它。上线前运行 `npm run production:check` 查看静态检查结果；它不验证真实登录、对话和服务可用性。
 
 ### agent.json 字段
 
@@ -158,7 +158,7 @@ npm run agent:new -- my-agent
 
 新生成的 Agent 不预挂载知识库。需要时在 `agent.knowledge` 声明库、模式与动作，在 `bindings.knowledgeBases` 绑定该用户工作区内的原始资料和 Wiki 目录，并按业务加入 `kb_list`、`kb_read`、`kb_search` 等工具。可参考写作助手的 `general` 库：`inputs/general` 存原始资料，`research/general/wiki` 存 Wiki。资源仍需通过 Hub 归属与授权，填写路径不等于获得其他用户的知识。Wiki 修订走提议、确认与提交；RAG 还需检索服务和索引配置，不能只改 `mode` 就启用。见 [s09 知识层](../stages/s09-knowledge-layer/README.md) 与 [知识实现说明](../stages/s09-knowledge-layer/docs/knowledge-implementation.md)。挂载知识库时保持 `AGENT_MEMORY_ENABLED=false`。
 
-修改定义、角色或 Skill 后，运行 `npm run up` 重建并重启，新建会话。运行期间检测到这些配置变化，会停止后续调用；已有会话不会自动接受不兼容的权限变化。
+修改定义、角色或 Skill 后，运行 `npm run up` 重建并重启，新建会话。运行期间检测到这些配置变化，会停止后续调用（多 Agent 时只停被改的那个 Agent）；已有会话不会自动接受不兼容的权限变化。
 
 ### 一个部署放多个 Agent
 

@@ -9,7 +9,7 @@ import { validateUi } from '../server/modules/agents/ui.mjs';
 import { loadRole } from '../server/modules/role/index.mjs';
 import { loadModelRegistry } from '../server/modules/gateway/index.mjs';
 import { createModelRouter, validateEffort } from '../server/modules/gateway/router.mjs';
-import { PLACEHOLDER_ROLE, PLACEHOLDER_DESCRIPTION, PLACEHOLDER_STARTERS } from './agent-new.mjs';
+import { PLACEHOLDER_ROLE, PLACEHOLDER_SKILL, PLACEHOLDER_DESCRIPTION, PLACEHOLDER_STARTERS } from './agent-new.mjs';
 import { PROJECT_ROOT, isMain } from './quickstart-lib.mjs';
 
 // 仅检查约定的顶层字段是否存在，不解释 YAML，也不加载 Skill 内容为代码。
@@ -95,6 +95,7 @@ export function checkAgent(requested, { root = PROJECT_ROOT, project = true } = 
       if (!hasSkillMetadata(skillText)) {
         add('error', `${field} · SKILL.md frontmatter`, 'Skill 缺少名称或描述。', '在 SKILL.md 开头的 --- frontmatter 中填写非空 name 和 description。');
       } else available.add(skill.id);
+      if (skillText === PLACEHOLDER_SKILL) add('warning', field, 'Skill 仍是 agent:new 生成的通用方法。', '按业务改写触发条件、执行步骤、正反例和验收清单四节。');
       if (ontology) for (const problem of skillProblems(skillText)) add('error', field, problem,
         '在 SKILL.md 写 ## 触发条件、## 执行步骤、## 正反例、## 验收清单四节及各节正文；正文至少 500 个非空白字符（不计 frontmatter、HTML 注释与空白），清除 TODO 与待补充标记。');
     } catch (error) { add(ontology && !skill.required && error.code === 'ENOENT' ? 'warning' : 'error', field, 'Skill 文件不存在或路径无效。', '在绑定路径创建 SKILL.md 普通文件，并同时核对 agent.skills 与 bindings.skills。'); }
