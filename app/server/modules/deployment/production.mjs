@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { splitModelId } from '../gateway/index.mjs';
 import { clusterNodes } from '../config/cluster.mjs';
 import { budgetConfig } from '../usage/config.mjs';
+import { PROJECT_FILE } from '../agents/selection.mjs';
 
 function hasHttpsDomain(value) {
   return (value || '').split(',').some(origin => {
@@ -69,6 +70,6 @@ export function checkProduction({ env = {}, now, probes = {} }) {
     add('topology', cluster ? 'ok' : 'warning', '部署拓扑', cluster ? '已配置集群；未验证节点存活和副本接管。' : '单节点没有故障接管。', '需要故障接管时运行 npm run cluster:enable；查看 README「打开集群」。');
   } catch { add('topology', 'error', '部署拓扑', 'AGENT_CLUSTER_NODES 无效。', '查看 README「打开集群」，核对拓扑后再运行 npm run status。'); }
   const agentReady = probes.agent?.();
-  add('agent', agentReady ? 'ok' : 'error', '当前 Agent', agentReady ? 'Agent 错误级静态检查通过。' : 'Agent 错误级静态检查未通过，或无法确定当前 Agent。', '运行 npm run agent:check -- <agent.json 路径>；查看 README「做你自己的 Agent」。');
+  add('agent', agentReady ? 'ok' : 'error', '当前 Agent', agentReady ? 'Agent 错误级静态检查通过。' : 'Agent 错误级静态检查未通过，或无法确定当前 Agent。', `运行 npm run agent:check -- <agent.json 路径>，多 Agent 部署运行 npm run agent:check -- ${PROJECT_FILE}；查看 README「做你自己的 Agent」。`);
   return { items, unchecked };
 }

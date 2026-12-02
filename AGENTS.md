@@ -8,6 +8,7 @@
 设计包交付后用 [build-from-design](.agents/skills/build-from-design/SKILL.md) 在本机落地和开发，完成后用 [flow-walkthrough](.agents/skills/flow-walkthrough/SKILL.md) 巡查真实产品。
 不支持 Skill 的助手可用 [可复制提示词](app/docs/prompts.md)。
 在 `app/` 下运行 `npm run agent:check -- <agent.json 路径>` 检查 Agent，运行 `npm run production:check` 检查生产准备。
+一个部署放多个 Agent：`npm run agent:use -- <默认 Agent> <其他 Agent>…` 写入注册表，`npm run agent:check -- config/runtime/project.json` 检查整体，示例见 `app/examples/web-team/`，说明见 [多 Agent](app/docs/multi-agent.md)。
 本文件其余部分是“修改脚手架本身”的规范。
 
 给在这个仓库里工作的 AI 编码助手和贡献者。人类贡献流程见 [CONTRIBUTING.md](CONTRIBUTING.md)，两份冲突时以本文件为准。所有说明、注释、提交信息、报告都用中文；专有名词与协议方法名原样保留（Thread、Turn、Item、`turn/start`、`thread/resume`、App Server 等）。

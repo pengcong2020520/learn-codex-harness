@@ -17,6 +17,7 @@ description: 用户要把本地个人 Agent 部署到服务器或补齐生产准
    - 预算上限：按 README「配置项参考」选定每日或每月 token、金额预算，由用户在终端填写；不擅自指定预算数值。
    - 备用模型：核对 `config/models.json` 的 `fallbacks`、用途和能力，提示用户在终端填写备用服务商 Key；填写非空不等于调用成功。
    - 集群：根据用户对故障接管的需求决定，需扩容时按 README「打开集群」运行 `npm run cluster:enable`。同机多容器不能保证宿主故障时可用。
+   - 多 Agent：`.env` 的 `AGENT_DEFINITION` 为空、且 `config/runtime/project.json` 写了 `agentDefinitions` 时按多 Agent 运行，`production:check` 也检查整个注册表；设了 `AGENT_DEFINITION` 时只按那一个 Agent 运行和检查。按 `docs/multi-agent.md` 核对：需要 PostgreSQL（自带数据库已满足）；各节点使用同一份 `project.json` 与 Agent 定义，改 Agent 列表后所有节点一起重启；第一次以多 Agent 启动后不能换默认 Agent；普通用户要用非默认 Agent 需分配含它的套餐（如 `pro`）。
 5. 部署后在实际部署目录再运行 `npm run production:check`，并通过真实入口做一次登录和对话验证。认证由用户在终端完成；对话验证需确认模型调用范围。分别报告已通过、待处理和未验证项，不把静态检查当作真实验证。
 
 边界：不读取、不打印 `.env`，通过检查命令了解状态；不在对话里索要或回显密钥和密码。需要配置时请用户自行在终端输入。不改内核或数据库迁移来绕过当前部署限制，不默认删除数据卷。

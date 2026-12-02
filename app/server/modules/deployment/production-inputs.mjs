@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { loadModelRegistry } from '../gateway/index.mjs';
-import { selectDefaultAgentFile } from '../agents/selection.mjs';
+import { selectDefaultAgentFile, hasMultiAgentSelection, PROJECT_FILE } from '../agents/selection.mjs';
 import { archiveFiles, backupName } from '../../../scripts/backup-lib.mjs';
 import { checkAgent } from '../../../scripts/agent-check.mjs';
 
@@ -34,8 +34,12 @@ function latestBackup(root, now) {
   return latest;
 }
 
+// 多 Agent 部署检查整个注册表（逐个 Agent 与注册表约束），不只看默认 Agent。
 function agentReady(root, env) {
-  try { return !checkAgent(selectDefaultAgentFile(root, env.AGENT_DEFINITION), { root }).some(row => row.level === 'error'); }
+  try {
+    const target = !env.AGENT_DEFINITION?.trim() && hasMultiAgentSelection(root) ? PROJECT_FILE : selectDefaultAgentFile(root, env.AGENT_DEFINITION);
+    return !checkAgent(target, { root }).some(row => row.level === 'error');
+  }
   catch { return false; }
 }
 function readRegistry(root) {
