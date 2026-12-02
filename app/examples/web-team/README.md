@@ -30,6 +30,10 @@ npm run agent:use -- agents/studio/agent.json examples/web-team/product/agent.js
 
 用 `npm run setup` 创建的管理员试用即可，管理员不受套餐限制。普通用户默认是 basic 套餐：只能用默认 Agent，也没有读 Skill 的 `skills` 工具组；管理员运行 `npm run plan:assign -- <用户名> pro` 后才能完整使用三个 Agent。更多约束见 [一个部署放多个 Agent](../../docs/multi-agent.md)。
 
+## 协作流程
+
+`flows/web-squad/flow.json` 把三个 Agent 排成一条流水线：产品写 PRD → 你确认 → 设计画线框 → 开发做页面 → 设计对照 PRD 巡查（不通过就返工，最多两次）→ 你验收。注册表的 `flows` 已经列出它，`npm run flow:check -- examples/web-team/project.json` 可以检查。格式见 [协作流程](../../docs/flows.md)；服务端执行流程尚未提供，目前只做声明与检查。
+
 ## 试一试
 
 1. 在网页侧栏选「产品」，描述一个想法（例如社区读书会的报名页），得到一份 PRD。

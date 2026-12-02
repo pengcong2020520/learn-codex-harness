@@ -13,7 +13,7 @@
 }
 ```
 
-`defaultAgent` 填 Agent 的 `agent.id`。设置了 `AGENT_DEFINITION` 时仍按单 Agent 运行；Compose 部署要在 `.env` 里把 `AGENT_DEFINITION` 留空，`project.json` 才生效。
+`defaultAgent` 填 Agent 的 `agent.id`。可选的 `flows` 列出协作流程文件，见 [协作流程](flows.md)。设置了 `AGENT_DEFINITION` 时仍按单 Agent 运行；Compose 部署要在 `.env` 里把 `AGENT_DEFINITION` 留空，`project.json` 才生效。
 
 也可以用命令写注册表，不用手改这两个文件：
 

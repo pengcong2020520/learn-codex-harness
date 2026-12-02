@@ -3,6 +3,8 @@ import path from "node:path";
 // 只用 Node 内置模块：配置向导在安装依赖之前就会加载配置模块。
 // project.json 的位置只在这里定义，选择器、注册表、协调面与脚本都引用它。
 export const PROJECT_FILE = "config/runtime/project.json";
+// 多 Agent 写法允许的字段；选择器、注册表与命令共用这一份。flows 可选，见 docs/flows.md。
+export const PROJECT_KEYS = Object.freeze(["agentDefinitions", "defaultAgent", "flows"]);
 function resolveSelection(root, value) {
   const file = path.resolve(root, value);
   if (file === path.join(root, "agents/writing/agent.json") && !fs.existsSync(file)) return path.join(root, "examples/writing-assistant/agent.json");
@@ -35,7 +37,7 @@ export function selectDefaultAgentFile(root, requested) {
   if (requested?.trim()) return selectAgentFile(root, requested);
   const config = readAgentSelection(root);
   if (!Object.hasOwn(config, "agentDefinitions")) return selectAgentFile(root);
-  if (Object.hasOwn(config, "agentDefinition") || Object.keys(config).some(key => !["agentDefinitions", "defaultAgent"].includes(key)) ||
+  if (Object.hasOwn(config, "agentDefinition") || Object.keys(config).some(key => !PROJECT_KEYS.includes(key)) ||
       !Array.isArray(config.agentDefinitions) || !config.agentDefinitions.length || typeof config.defaultAgent !== "string")
     throw new Error(`${PROJECT_FILE} 的多 Agent 配置无效，请核对 agentDefinitions 与 defaultAgent。`);
   for (const requestedFile of config.agentDefinitions) {

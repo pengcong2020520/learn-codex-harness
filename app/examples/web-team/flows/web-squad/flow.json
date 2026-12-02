@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0",
+  "id": "web-squad",
+  "name": "小网页团队",
+  "description": "产品写 PRD，你确认后设计画线框、开发做页面，设计对照 PRD 巡查，不通过就返工，最后由你验收。",
+  "maxSteps": 30,
+  "posts": {
+    "pm": { "agent": "product", "reads": ["inputs"], "writes": ["docs"] },
+    "ux": { "agent": "designer", "reads": ["inputs", "docs", "site"], "writes": ["design", "review"] },
+    "dev": { "agent": "developer", "reads": ["docs", "design", "review"], "writes": ["site"] }
+  },
+  "artifacts": {
+    "prd": "docs/prd.md",
+    "wireframe": "design/wireframe.html",
+    "site": "site/index.html",
+    "review": "review/walkthrough.json"
+  },
+  "entry": "write_prd",
+  "nodes": [
+    { "id": "write_prd", "type": "task", "label": "写 PRD", "post": "pm", "task": "tasks/write_prd.md", "outputs": ["prd"], "checks": ["file-exists", "format"], "next": "confirm_prd" },
+    { "id": "confirm_prd", "type": "gate", "label": "确认 PRD", "goal": "看 PRD 是否写清了给谁用、有哪些页面和验收标准；不满意就写明要改什么。", "next": "wireframe", "reject": "write_prd" },
+    { "id": "wireframe", "type": "task", "label": "画线框", "post": "ux", "task": "tasks/wireframe.md", "inputs": ["prd"], "outputs": ["wireframe"], "checks": ["file-exists", "format"], "next": "build" },
+    { "id": "build", "type": "task", "label": "做页面", "post": "dev", "task": "tasks/build.md", "inputs": ["prd", "wireframe"], "outputs": ["site"], "checks": ["file-exists", "format"], "next": "walkthrough" },
+    { "id": "walkthrough", "type": "review", "label": "巡查", "post": "ux", "task": "tasks/walkthrough.md", "inputs": ["prd", "site"], "outputs": ["review"], "checks": ["file-exists", "format"],
+      "verdict": { "artifact": "review", "field": "verdict" }, "pass": "accept", "fail": "build", "maxRetries": 2 },
+    { "id": "accept", "type": "gate", "label": "验收", "goal": "打开页面，对照 PRD 的验收标准试一遍；通过就结束，不通过写明问题交给开发返工。", "next": "done", "reject": "build" },
+    { "id": "done", "type": "done", "label": "完成" }
+  ]
+}

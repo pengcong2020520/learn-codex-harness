@@ -215,6 +215,23 @@ test('agent:use 注册表文件出错时按该文件定位；project.json 是链
   assert.equal(parseEnv(fs.readFileSync(file, 'utf8')).AGENT_DEFINITION, sample);
 });
 
+test('agent:use 换 Agent 列表时保留已声明的协作流程，并一起检查', t => {
+  const { root } = fixture(t), file = path.join(root, '.env'), logs = [];
+  fs.writeFileSync(file, '', { mode: 0o600 });
+  useAgents(['examples/web-team/project.json'], { root, log() {} });
+  const team = ['examples/web-team/product/agent.json', 'examples/web-team/designer/agent.json', 'examples/web-team/developer/agent.json'];
+  useAgents([...team, 'sample'], { root, log: line => logs.push(line) });
+  const written = JSON.parse(fs.readFileSync(projectFile(root), 'utf8'));
+  assert.deepEqual(written.flows, ['examples/web-team/flows/web-squad/flow.json']);
+  assert.deepEqual(written.agentDefinitions, [...team, sample]);
+  assert.match(logs.join('\n'), /4 个 Agent，协作流程 1 个/);
+  // 去掉流程要用的 Agent：流程检查不通过，注册表保持原样。
+  const before = fs.readFileSync(projectFile(root)), failed = [];
+  assert.throws(() => useAgents([team[0], team[1]], { root, log: line => failed.push(line) }), /未修改配置/);
+  assert.match(failed.join('\n'), /Agent developer 不在注册表/);
+  assert.deepEqual(fs.readFileSync(projectFile(root)), before);
+});
+
 test('agent:use 只给一个 Agent 时仍按单 Agent 写 .env，不改 project.json', t => {
   const { root } = fixture(t), file = path.join(root, '.env');
   fs.writeFileSync(file, '', { mode: 0o600 });

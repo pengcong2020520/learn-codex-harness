@@ -162,7 +162,7 @@ npm run agent:new -- my-agent
 
 ### 一个部署放多个 Agent
 
-在 `config/runtime/project.json` 里写 `agentDefinitions`（1–8 个 Agent 文件）和 `defaultAgent`，同一个部署就能同时提供多个 Agent。每个用户与每个 Agent 各有一个 Codex 进程和私有目录，会话创建时选定 Agent，之后都回到这个 Agent。默认 Agent 继承原来的会话与文件；其他 Agent 的资料与产物放在用户工作区的 `agents/<id>/` 下。用 `npm run agent:use -- <默认 Agent> <其他 Agent>…` 写入注册表，示例见 [小网页团队](examples/web-team/README.md)；配置、接口与限制见 [多 Agent 说明](docs/multi-agent.md)。
+在 `config/runtime/project.json` 里写 `agentDefinitions`（1–8 个 Agent 文件）和 `defaultAgent`，同一个部署就能同时提供多个 Agent。每个用户与每个 Agent 各有一个 Codex 进程和私有目录，会话创建时选定 Agent，之后都回到这个 Agent。默认 Agent 继承原来的会话与文件；其他 Agent 的资料与产物放在用户工作区的 `agents/<id>/` 下。用 `npm run agent:use -- <默认 Agent> <其他 Agent>…` 写入注册表，示例见 [小网页团队](examples/web-team/README.md)；配置、接口与限制见 [多 Agent 说明](docs/multi-agent.md)。注册表还可以用 `flows` 声明协作流程，用 `npm run flow:check` 检查，见 [协作流程](docs/flows.md)；服务端执行流程尚未提供。
 
 ## 日常运维
 

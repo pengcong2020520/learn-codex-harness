@@ -10,6 +10,7 @@ import { loadRole } from '../server/modules/role/index.mjs';
 import { loadModelRegistry } from '../server/modules/gateway/index.mjs';
 import { createModelRouter, validateEffort } from '../server/modules/gateway/router.mjs';
 import { PLACEHOLDER_ROLE, PLACEHOLDER_SKILL, PLACEHOLDER_DESCRIPTION, PLACEHOLDER_STARTERS } from './agent-new.mjs';
+import { checkProjectFlows } from './flow-check.mjs';
 import { PROJECT_ROOT, isMain } from './quickstart-lib.mjs';
 
 // 仅检查约定的顶层字段是否存在，不解释 YAML，也不加载 Skill 内容为代码。
@@ -141,10 +142,12 @@ export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 
     rows.push(...checkAgent(requested, { root, project: false }).map(row => ({ ...row, title: `Agent ${id} · ${row.title}` })));
   }
   try {
-    const registry = loadAgentRegistry(root, { projectFile, config: project });
+    const registry = loadAgentRegistry(root, { projectFile, config: project, flows: false });
     for (const { id, definition } of registry.list()) if (definition.warnings.includes(NON_DEFAULT_UI))
       rows.push({ id: `ui-${id}`, level: 'warning', title: `Agent ${id} · agent.ui`, detail: NON_DEFAULT_UI,
         fix: '需要自带前端时把它设为 defaultAgent；否则可删除 agent.ui。' });
+    // 流程的岗位要对照同一份注册表；Agent 注册表本身有错时不再检查流程，避免重复报错。
+    rows.push(...checkProjectFlows(project, { root, projectFile, agents: registry }));
   } catch (error) {
     rows.push({ id: `registry-${rows.length}`, level: 'error', title: `${projectFile} · 注册表`,
       detail: error.message, fix: '按错误提示修正 project.json 或对应 Agent 定义，再运行 agent:check。' });
@@ -152,11 +155,12 @@ export function checkAgentProject(project, { root = PROJECT_ROOT, projectFile = 
   return rows;
 }
 
-export function formatAgentChecks(rows) {
+export function formatChecks(rows, subject) {
   return [...rows.map(row => `${row.level === 'error' ? '错误' : '建议'}：${row.title}\n  ${row.detail} 怎么改：${row.fix}`),
-    rows.some(row => row.level === 'error') ? 'Agent 检查未通过。' : 'Agent 错误级检查通过。',
+    rows.some(row => row.level === 'error') ? `${subject}检查未通过。` : `${subject}错误级检查通过。`,
     '仅做静态检查；未连接数据库、Codex 或模型服务。'].join('\n');
 }
+export const formatAgentChecks = rows => formatChecks(rows, 'Agent ');
 
 if (isMain(import.meta.url)) {
   if (process.argv.length !== 3) { console.error('用法：npm run agent:check -- <agent.json 路径>。'); process.exitCode = 1; }

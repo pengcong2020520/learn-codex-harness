@@ -59,6 +59,9 @@ export function useAgents(requested, { root = PROJECT_ROOT, log = console.log } 
     try { defaultAgent = JSON.parse(fs.readFileSync(path.resolve(root, files[0]), 'utf8')).agent?.id || ''; }
     catch { /* 第一个文件的问题由下面的检查定位。 */ }
     project = { agentDefinitions: files, defaultAgent };
+    // 只换 Agent 列表时保留部署里已声明的协作流程，并和新列表一起检查。
+    const current = readProject(root, PROJECT_FILE);
+    if (current?.flows !== undefined) project.flows = current.flows;
   }
   // 还没初始化就写注册表，之后 setup 生成的 .env 会带上单 Agent 选择，注册表不生效。
   if (!fs.existsSync(path.join(root, '.env'))) throw new Error('缺少 .env，未修改配置。请先按 README「快速开始」运行 npm run setup，再运行本命令。');
@@ -73,7 +76,8 @@ export function useAgents(requested, { root = PROJECT_ROOT, log = console.log } 
   // 先写注册表：.env 没能清空时服务仍按原来的单 Agent 运行，不会落到别的默认 Agent。
   writeProject(target, mode, project);
   updateSelection(path.join(root, '.env'), 'AGENT_DEFINITION', '');
-  log(`已启用 ${project.agentDefinitions.length} 个 Agent，默认 Agent 为 ${project.defaultAgent}。默认 Agent 继承现有会话与文件，第一次以多 Agent 启动后不能再换。下一步运行 npm run up，并新建会话验证。`);
+  const flows = Array.isArray(project.flows) && project.flows.length ? `，协作流程 ${project.flows.length} 个` : '';
+  log(`已启用 ${project.agentDefinitions.length} 个 Agent${flows}，默认 Agent 为 ${project.defaultAgent}。默认 Agent 继承现有会话与文件，第一次以多 Agent 启动后不能再换。下一步运行 npm run up，并新建会话验证。`);
 }
 
 if (isMain(import.meta.url)) {
