@@ -261,13 +261,22 @@ test('install：不解析密钥文件，交互向导使用终端，Docker apt �
 test('安装 CI：独立项目、两遍安装、HTTPS 登录、单账号和 systemd，干净容器覆盖六个系统与源组合', () => {
   const workflow = fs.readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const e2e = fs.readFileSync(new URL('../scripts/e2e-server-install.sh', import.meta.url), 'utf8');
-  const serverInstall = workflow.split('  server-install:')[1].split('  scaffold-e2e:')[0];
+  const serverInstall = workflow.split('  server-install:')[1].split('  server-install-cn:')[0];
+  const serverInstallCn = workflow.split('  server-install-cn:')[1].split('  scaffold-e2e:')[0];
   assert.match(serverInstall, /runs-on: ubuntu-latest/);
-  assert.match(serverInstall, /for variant in ubuntu:22\.04 ubuntu:24\.04 ubuntu:26\.04 debian:12 debian:13 ubuntu:26\.04-cn; do/);
-  assert.ok(serverInstall.includes('image=${variant%-cn}'));
-  assert.ok(serverInstall.includes('if [ "$variant" != "$image" ]; then args+=(--cn); fi'));
-  assert.match(workflow, /--install-docker-only/);
-  assert.match(workflow, /policy-rc.d/);
+  assert.match(serverInstall, /timeout-minutes: 30/);
+  assert.match(serverInstall, /for image in ubuntu:22\.04 ubuntu:24\.04 ubuntu:26\.04 debian:12 debian:13; do/);
+  assert.doesNotMatch(serverInstall, /--cn/);
+  // 国内镜像单独成项并放宽超时，下载慢时不拖住官方源与完整安装的检查。
+  assert.match(serverInstallCn, /runs-on: ubuntu-latest/);
+  assert.match(serverInstallCn, /timeout-minutes: 60/);
+  assert.match(serverInstallCn, /docker run --rm -v "\$PWD:\/repo:ro" ubuntu:26\.04 bash -ec/);
+  assert.ok(serverInstallCn.includes('bash /repo/app/deploy/install.sh --install-docker-only --cn'));
+  for (const job of [serverInstall, serverInstallCn]) {
+    assert.match(job, /--install-docker-only/);
+    assert.match(job, /policy-rc.d/);
+    assert.match(job, /docker compose version/);
+  }
   for (const text of ['COMPOSE_PROJECT_NAME=codex-agent-e2e-server-install', 'for pass in 1 2', 'bash deploy/install.sh --non-interactive', 'systemctl is-enabled', 'docker compose down -v', 'systemctl disable --now', 'E2E_BASE_URL=https://agent.localhost', 'node scripts/e2e-check.mjs --login-only', '[ "$count" = 1 ]', 'AGENT_TLS=internal']) assert.ok(e2e.includes(text), text);
   assert.doesNotMatch(e2e, /sudo env[^\n]*(?:PASSWORD|API_KEY)=/);
 });

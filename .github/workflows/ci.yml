@@ -98,18 +98,32 @@ jobs:
         run: sudo env "PATH=$PATH" "FORCE_COLOR=$FORCE_COLOR" bash app/scripts/e2e-server-install.sh
       - name: 全新 Ubuntu 与 Debian 安装 Docker（不启动 dockerd）
         run: |
-          for variant in ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13 ubuntu:26.04-cn; do
-            image=${variant%-cn}
-            args=()
-            if [ "$variant" != "$image" ]; then args+=(--cn); fi
+          for image in ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:12 debian:13; do
             docker run --rm -v "$PWD:/repo:ro" "$image" bash -ec '
               printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d
               chmod +x /usr/sbin/policy-rc.d
-              bash /repo/app/deploy/install.sh --install-docker-only "$@"
+              bash /repo/app/deploy/install.sh --install-docker-only
               docker --version
               docker compose version
-            ' bash "${args[@]}"
+            '
           done
+
+  # 国内镜像从 GitHub 机房下载 Docker 安装包时快时慢，单独成项、放宽超时，不拖住其他检查。
+  server-install-cn:
+    name: 全新 Ubuntu 用国内镜像安装 Docker（--cn）
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - name: ubuntu:26.04 加 --cn 安装 Docker（不启动 dockerd）
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ubuntu:26.04 bash -ec '
+            printf "#!/bin/sh\nexit 101\n" > /usr/sbin/policy-rc.d
+            chmod +x /usr/sbin/policy-rc.d
+            bash /repo/app/deploy/install.sh --install-docker-only --cn
+            docker --version
+            docker compose version
+          '
 
   scaffold-e2e:
     strategy:
