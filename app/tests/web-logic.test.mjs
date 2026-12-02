@@ -5,6 +5,7 @@ import { apiError, createApi } from '../web/modules/api.mjs';
 import { reduceEvent, emptyState, messagesView, hasLoss, pauseReason, statusLabel } from '../web/modules/view-model.mjs';
 import { applySessionEvent as canonical } from '../shared/session-events.mjs';
 import { applySessionEvent } from '../web/modules/session-events.mjs';
+import { pickAgent, withAgent, sessionsOf, avatarOf, safeEntry } from '../web/modules/agents.mjs';
 
 test('网页 SSE：任意分块、CRLF、注释、多行 data、id 持续与重置、不完整帧不派发', () => {
   const text = '\uFEFF: hello\r\nid: node:3\r\ndata: {"a":\r\ndata: 1}\r\n\r\n: heartbeat\n\ndata: next\n\nid:\n\ndata:last\n\nid: bad\0id\n\ndata: unfinished';
@@ -116,4 +117,34 @@ test('网页上传 API：直接 PUT File 字节，类型、认证及错误沿用
   assert.equal(sent.options.method, 'PUT'); assert.equal(sent.options.body, file);
   assert.equal(sent.options.headers['Content-Type'], 'text/markdown'); assert.equal(sent.options.headers.Authorization, 'Bearer fixture');
   assert.equal(new URL(sent.route, 'https://example.com').searchParams.get('path'), 'inputs/uploads/需求.md');
+});
+
+test('网页多 Agent：当前 Agent 只来自列表，地址里的 id 只是偏好；自带前端的 Agent 不在通用页对话', () => {
+  const agents = [{ id: 'studio', isDefault: true, ui: '/app/' }, { id: 'writer', ui: null }, { id: 'reviewer', ui: null }];
+  assert.equal(pickAgent(agents, 'reviewer').id, 'reviewer');
+  assert.equal(pickAgent(agents, 'missing').id, 'writer', '默认 Agent 有自带前端时取第一个可在通用页对话的');
+  assert.equal(pickAgent(agents, 'studio').id, 'writer');
+  assert.equal(pickAgent([{ id: 'a' }, { id: 'b', isDefault: true }], null).id, 'b');
+  assert.equal(pickAgent([], 'a'), null);
+});
+test('网页多 Agent：请求带上当前 Agent，保留原有参数；单 Agent 不改请求', async () => {
+  assert.equal(withAgent('/workbench', null), '/workbench');
+  assert.equal(withAgent('/workbench', 'reviewer'), '/workbench?agent=reviewer');
+  assert.equal(withAgent('/workspace?path=agents%2Freviewer%2Foutputs', 'reviewer'), '/workspace?path=agents%2Freviewer%2Foutputs&agent=reviewer');
+  assert.equal(withAgent('/ui/?agent=old&next=%2Fapp%2F', 'new'), '/ui/?agent=new&next=%2Fapp%2F');
+  const routes = [];
+  let current = null;
+  const api = createApi({ getToken: () => 't', onUnauthorized() {}, getAgent: () => current, fetcher: async route => { routes.push(route); return new Response('{}', { status: 200 }); } });
+  await api.request('/workbench'); current = 'reviewer'; await api.request('/sessions', { agent: 'reviewer' });
+  assert.deepEqual(routes, ['/workbench', '/sessions?agent=reviewer']);
+});
+test('网页多 Agent：旧会话归默认 Agent；头像只用文字与合格颜色', () => {
+  const sessions = [{ id: 1, agentId: 'reviewer' }, { id: 2, agentId: null }, { id: 3, agentId: 'writer' }];
+  assert.deepEqual(sessionsOf(sessions, 'writer', 'writer').map(item => item.id), [2, 3]);
+  assert.deepEqual(sessionsOf(sessions, 'reviewer', 'writer').map(item => item.id), [1]);
+  assert.deepEqual(avatarOf({ id: 'r', identity: { emoji: '📝', color: '#346789' } }), { text: '📝', color: '#346789' });
+  assert.deepEqual(avatarOf({ id: 'r', name: '审阅', identity: { color: 'red;background:url(x)' } }), { text: '审', color: null });
+  assert.deepEqual(avatarOf({ id: 'reviewer' }), { text: 'r', color: null });
+  assert.equal(safeEntry('/app/'), '/app/');
+  for (const value of ['//evil.example', '/\\evil.example', 'https://evil.example/', '/app/ x', '/app/\n', 'app/', null]) assert.equal(safeEntry(value), null, String(value));
 });

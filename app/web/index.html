@@ -22,6 +22,7 @@
   </main>
   <main id="chat-view" class="shell" hidden>
     <aside id="sidebar" aria-label="会话列表">
+      <nav id="agents" aria-label="选择 Agent" hidden></nav>
       <div class="sidebar-heading"><strong>我的会话</strong><button id="close-sidebar" class="mobile-only secondary" aria-label="收起会话列表">收起</button></div>
       <button id="new-session">新建会话</button>
       <form id="search-form" role="search"><label class="sr-only" for="search">搜索会话</label><input id="search" type="search" placeholder="搜索会话"><button class="secondary" type="submit">搜索</button></form>
@@ -29,7 +30,7 @@
       <div class="account"><span id="username-display"></span><button id="benefits" class="secondary">我的权益与用量</button><button id="logout" class="secondary">登出</button></div>
     </aside>
     <section class="conversation" aria-label="对话">
-      <header><button id="toggle-sidebar" class="mobile-only secondary" aria-label="展开会话列表" aria-controls="sidebar" aria-expanded="false">会话</button><div><h1 id="agent-name">Agent</h1><p id="session-name" class="muted">新建或选择一个会话</p></div><span id="model" class="muted"></span><button id="toggle-artifacts" class="secondary" aria-controls="artifacts" aria-expanded="false">产物</button></header>
+      <header><button id="toggle-sidebar" class="mobile-only secondary" aria-label="展开会话列表" aria-controls="sidebar" aria-expanded="false">会话</button><span id="agent-avatar" class="avatar" aria-hidden="true" hidden></span><div><h1 id="agent-name">Agent</h1><p id="session-name" class="muted">新建或选择一个会话</p></div><span id="model" class="muted"></span><button id="toggle-artifacts" class="secondary" aria-controls="artifacts" aria-expanded="false">产物</button></header>
       <p id="connection" class="banner" role="status" hidden>连接中断，正在重连</p>
       <div id="warnings" class="banner warning" role="status" hidden></div>
       <div id="queue" class="banner warning" hidden><span id="queue-reason"></span><button id="continue-queue" class="secondary">继续</button></div>

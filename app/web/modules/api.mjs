@@ -1,4 +1,5 @@
 import { parseSse, sseState } from './sse.mjs';
+import { withAgent } from './agents.mjs';
 
 export function apiError(status, body = {}, retryAfter, now = Date.now()) {
   const seconds = retryAfter == null ? null : /^\d+$/.test(String(retryAfter).trim())
@@ -10,9 +11,10 @@ export function apiError(status, body = {}, retryAfter, now = Date.now()) {
   const prefix = [429, 503].includes(status) && !message.includes(defaults[status]) ? `${defaults[status]} ` : '';
   return Object.assign(new Error(prefix + message + (wait !== null && [429, 503].includes(status) ? ` 请等待 ${wait} 秒。` : '')), { status, retryAfter: wait });
 }
-export function createApi({ getToken, onUnauthorized, fetcher = fetch }) {
+// getAgent：多 Agent 时返回当前 Agent id，每个请求都带上；单 Agent 返回 null，请求与原来一致。
+export function createApi({ getToken, onUnauthorized, fetcher = fetch, getAgent = () => null }) {
   async function response(route, { body, signal, stream = false, raw = false, contentType } = {}) {
-    const result = await fetcher(route, {
+    const result = await fetcher(withAgent(route, getAgent()), {
       method: raw ? 'PUT' : body === undefined ? 'GET' : 'POST', credentials: 'omit', redirect: 'error',
       headers: { Authorization: `Bearer ${getToken() || ''}`, ...(body === undefined ? {} : { 'Content-Type': raw ? contentType : 'application/json' }) },
       ...(body === undefined ? {} : { body: raw ? body : JSON.stringify(body) }), signal: signal || AbortSignal.timeout(30000)

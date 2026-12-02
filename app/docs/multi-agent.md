@@ -61,11 +61,13 @@
 
 ## 网页入口
 
-多 Agent 部署时，`/` 进入通用对话页 `/ui/`；单 Agent 部署不变，默认 Agent 有自带前端时直接进入 `/app/`。只有默认 Agent 的自带前端由节点在 `/app/` 提供，其他 Agent 声明了 `agent.ui` 时，`agent:check` 会给警告，网页里用通用对话页。
+多 Agent 部署时，`/` 进入通用对话页 `/ui/`；单 Agent 部署不变，默认 Agent 有自带前端时直接进入 `/app/`。
+
+通用对话页在侧栏顶部列出 `GET /agents` 返回的 Agent（头像取 `identity`），会话列表只显示当前 Agent 的会话；当前 Agent 记在地址的 `?agent=` 里，刷新后保持，不在列表里就回到默认 Agent（默认 Agent 有自带前端时，回到第一个可在通用页对话的 Agent）。切换后新建会话、上传、产物列表都按这个 Agent。有自带前端的 Agent 点选后跳到它自己的页面。只有一个可对话的 Agent 时不显示列表。只有默认 Agent 的自带前端由节点在 `/app/` 提供，其他 Agent 声明了 `agent.ui` 时，`agent:check` 会给警告，网页里用通用对话页。
 
 ## 当前限制
 
-- 网页还没有 Agent 列表和切换，需要通过接口选择 Agent。
+- 命令行客户端只连默认 Agent。
 - 非默认 Agent 的自带前端暂不提供入口。
 - 设计工作室的设计工具（`check_design`、`build_prototype`、`check_agent_package`）只认默认 Agent 的 `outputs/`、`inputs/` 路径，工作室要作为默认 Agent。
 - 某个 Agent 的定义、角色或 Skill 改动后，只停这个 Agent 的会话与任务；重新加载需要受控重启服务。
