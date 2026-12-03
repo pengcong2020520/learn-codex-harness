@@ -130,7 +130,10 @@ export function createFileTools(
     // 新增文本格式仅供显式声明的产物使用，不能扩大上传、预览或其他资料目录的范围。
     const outputText = !draft && !report && !upload && !preview && !binary &&
       ["json", "js", "css"].includes(format) && outputs && covers(outputs.directory, relative) && outputs.formats.includes(format);
-    if (file && (parts.length < 2 || (!outputText && !(draft ? /\.(json|md)$/ : report ? /\.json$/ : upload ? /\.(md|txt|png|jpeg|jpg|webp)$/i : preview ? /\.(html|png|jpeg|jpg|webp)$/i : binary ? /\.(png|jpeg|webp|mp4)$/i : /\.(md|txt|html)$/i).test(relative))))
+    // 协作流程的岗位视图里，只读源带 formats（该目录下声明产物的扩展名），例如巡查结论 .json 可读；Agent 自己的资料源没有这个字段。
+    const sourceText = !draft && !report && !upload && !preview && !binary &&
+      ["json", "js", "css"].includes(format) && Boolean(sources?.some(source => source.formats?.includes(format) && covers(source.locator, relative)));
+    if (file && (parts.length < 2 || (!outputText && !sourceText && !(draft ? /\.(json|md)$/ : report ? /\.json$/ : upload ? /\.(md|txt|png|jpeg|jpg|webp)$/i : preview ? /\.(html|png|jpeg|jpg|webp)$/i : binary ? /\.(png|jpeg|webp|mp4)$/i : /\.(md|txt|html)$/i).test(relative))))
       throw new Error(binary ? "当前只支持 png / jpeg / webp / mp4 文件。" : "当前只支持 .md、.txt 和 .html 文件。");
     let current = base;
     for (const [index, part] of ["", ...parts].entries()) {

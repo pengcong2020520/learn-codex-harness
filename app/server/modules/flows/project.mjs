@@ -3,7 +3,8 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { PROJECTS_DIR } from "../../../shared/workspace.mjs";
 import { validHtml, MAX_BYTES } from "../data/files.mjs";
-import { NODE_ID } from "./definition.mjs";
+import { NODE_ID, INPUTS_DIR } from "./definition.mjs";
+import { covers } from "../data/paths.mjs";
 import { WORKSPACE_GID } from "../runtimes/directories.mjs";
 import { AppError } from "../../../shared/errors.mjs";
 
@@ -19,11 +20,27 @@ const LIMIT_LABEL = `${MAX_BYTES / 1024} KiB`;
 export function projectPaths(runId) {
   if (!RUN_ID.test(runId || "")) throw new AppError("运行号无效。", 400);
   const root = `${PROJECTS_DIR}/${runId}`;
-  return Object.freeze({ root, inputs: `${root}/inputs`, artifacts: `${root}/artifacts`,
+  return Object.freeze({ root, inputs: `${root}/${INPUTS_DIR}`, artifacts: `${root}/artifacts`,
     staging: (node, attempt) => {
       if (!NODE.test(node || "") || !Number.isInteger(attempt) || attempt < 1) throw new AppError("节点或尝试号无效。", 400);
       return `${root}/steps/${node}/${attempt}`;
     } });
+}
+
+const extension = file => path.extname(file).slice(1).toLowerCase();
+// 岗位视图：岗位任务这一轮能看到的全部文件范围，替换岗位 Agent 自己的资料源与产物目录。
+//   sources  inputs/ 与岗位 reads 下的已发布产物，只读；formats 是该目录下声明产物的扩展名，让 .json 等也能读
+//   outputs  本次尝试的暂存目录，formats 是本节点产物的扩展名
+//   tools、skills  岗位声明的收窄；没写就是 null，沿用 Agent 自己的上限
+export function postView(flow, node, runId, attempt) {
+  const paths = projectPaths(runId), post = flow.posts[node.post];
+  if (!post) throw new AppError(`节点 ${node.id} 没有岗位。`, 409, "RUN_STATE");
+  const formatsUnder = dir => [...new Set(Object.values(flow.artifacts).filter(file => covers(dir, file)).map(extension))];
+  const sources = post.reads.map(dir => Object.freeze({ id: `flow:${dir}`, actions: Object.freeze(["read"]), readOnly: true,
+    locator: covers(INPUTS_DIR, dir) ? `${paths.root}/${dir}` : `${paths.artifacts}/${dir}`, formats: Object.freeze(formatsUnder(dir)) }));
+  return Object.freeze({ runId, node: node.id, attempt, sources: Object.freeze(sources),
+    outputs: Object.freeze({ directory: paths.staging(node.id, attempt), formats: Object.freeze([...new Set(node.outputs.map(id => extension(flow.artifacts[id])))]) }),
+    tools: post.tools ? Object.freeze([...post.tools]) : null, skills: post.skills ? Object.freeze([...post.skills]) : null });
 }
 
 // 在用户工作区下按路径段解析：拒绝绝对路径、空段、. 与 ..；任何一段是符号链接、或中间段不是目录都拒绝；不跟随链接。
@@ -111,11 +128,11 @@ export function checkStaging(workspaceDir, runId, flow, node, attempt) {
       continue;
     }
     files.push({ artifact, path: relative, sha256: sha256(content), size: content.length });
-    const extension = path.extname(relative).slice(1).toLowerCase();
+    const format = extension(relative);
     let text, json;
     try { text = new TextDecoder("utf-8", { fatal: true }).decode(content); } catch { wrong.push(`${artifact}（不是合法 UTF-8）`); continue; }
-    if (extension === "html" && !validHtml(text)) wrong.push(`${artifact}（HTML 无法解析或缺少 html/body 元素）`);
-    if (extension === "json") {
+    if (format === "html" && !validHtml(text)) wrong.push(`${artifact}（HTML 无法解析或缺少 html/body 元素）`);
+    if (format === "json") {
       try { json = JSON.parse(text); } catch { wrong.push(`${artifact}（JSON 无法解析）`); }
     }
     if (node.type === "review" && artifact === node.verdict.artifact) {

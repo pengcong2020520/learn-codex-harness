@@ -225,10 +225,11 @@ export class AgentDefinition {
     writeJson(path.join(this.root, ".data/agent-descriptors", `${this.descriptor.hash}.json`), this.descriptor);
   }
   get bindingsFile() { return path.join(this.root, ".data/thread-agents.json"); }
-  bind(threadId) {
+  // runId：协作流程岗位任务的会话属于哪次运行（只在多 Agent 时有）。
+  bind(threadId, { runId = null } = {}) {
     if (!this.descriptor) throw new Error("Agent 尚未完成能力核验。");
     if (this.repository) return this.routeId == null ? this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir)
-      : this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir, "", this.routeId);
+      : this.repository.bind(threadId, this.descriptor.hash, this.runtime.workspaceDir, "", this.routeId, runId);
     const bindings = readJson(this.bindingsFile, {});
     if (Object.hasOwn(bindings, threadId) && bindings[threadId] !== this.descriptor.hash) this.assertCompatible(threadId);
     bindings[threadId] = this.descriptor.hash; writeJson(this.bindingsFile, bindings);
@@ -280,8 +281,9 @@ export class AgentDefinition {
     for (const name of mentions) {
       if (!available.has(name) && this.deniedSkillNames?.has(name)) throw new AppError(`Skill 未授权或不可用：${name}`, 409, "SKILL_UNAVAILABLE");
     }
-    // 不解析 SKILL.md；原生引擎按已验证名称和路径注入正文。
-    const selected = (this.availableSkills || []).filter(skill => mentions.has(skill.name) || (workflow?.skill && skill.id === workflow.skill));
+    // 不解析 SKILL.md；原生引擎按已验证名称和路径注入正文。岗位任务只注入岗位允许的 Skill（打回意见里写了别的 $名称也不注入）。
+    const allowed = workflow?.project?.skills;
+    const selected = (this.availableSkills || []).filter(skill => (mentions.has(skill.name) || (workflow?.skill && skill.id === workflow.skill)) && (!allowed || allowed.includes(skill.id)));
     for (const skill of selected) this.permissionHub?.checkResource('skill', skill.id, 'use');
     const brief = workflow ? describe(workflow, step) : null;
     return [...(brief ? [{ type: "text", text: brief, text_elements: [] }] : []), { type: "text", text, text_elements: [] },

@@ -28,7 +28,8 @@ import { createFileTools } from "./modules/data/files.mjs";
 import { DRAFTS_DIR } from "../shared/workspace.mjs";
 import { createUserFileTools } from "./modules/accounts/workspace.mjs";
 import path from 'node:path';
-import { PermissionGate } from './modules/permissions/index.mjs';
+import { PermissionGate, postAgent } from './modules/permissions/index.mjs';
+import { flowStepWorkflow } from './modules/flows/steps.mjs';
 import { KnowledgeService } from './modules/knowledge/index.mjs';
 import { createRag } from './modules/knowledge/rag.mjs';
 import { KnowledgeWorker } from './modules/knowledge/worker.mjs';
@@ -154,6 +155,8 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     const memory = runtimes.memory;
     // 协议、Skill、记忆核验在首次用户请求中完成，启动服务不预占用户进程。
     for (const definition of definitions) for (const warning of definition.warnings) safeLog(multi ? `Agent ${definition.definition.agent.id}：${warning}` : warning);
+    // 岗位任务的执行上下文里，"当前 Agent"换成岗位视图：文件工具、资源层与权限门读到的资料范围同时收窄。
+    if (gate) rpc.view = current => { const project = gate.project(); return project ? postAgent(current, project) : null; };
     agent = runtimes.agent; config.agent = agent;
     if (gate) gate.agent = agent;
     if (multi) {
@@ -176,7 +179,9 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
       const owner = identity(config.root).ownerId;
       return await runOwner(owner, () => runtimes.pool.withOwner(owner, value => ({ config, agent: value.agent, runtime: value.runtime, rpc, sessions, tools, memory, data, resources, gate, knowledge, usage, runtimes, close: () => lifecycle.close() })));
     }
-    messages = new MessageService({ rpc, sessions, hub, config, store: data.jobs, queue: data.queue, gate, usage, permissionHub, files });
+    messages = new MessageService({ rpc, sessions, hub, config, store: data.jobs, queue: data.queue, gate, usage, permissionHub, files,
+      // 多 Agent 时总是可解析；流程不存在由 flowStepWorkflow 报 409。
+      flowSteps: multi ? params => flowStepWorkflow(agentRegistry.flows, params) : null });
     runtimes.attach({ sessions, messages });
     // 单 owner 的 isBusy 查询失败由池记录并跳过；LISTEN 连接断开仍需全局停止。
     lifecycle.defer(await runtimes.open(error => { safeLog(error.message); void messages.fail(error); }));

@@ -50,25 +50,30 @@ export class SessionService extends EventEmitter {
       ...(this.config.launch.authMode === "apiKey" ? { modelProvider: "project_api" } : {})
     };
   }
-  userOptions() {
+  // run：协作流程的运行会话。原生搜索不经过权限门的工具调用检查，岗位收不住它，运行会话里一律关闭；
+  // 岗位要查网页就用 read_webpage 工具（受岗位 tools 与权限门约束）。建会话与恢复会话都按这条。
+  userOptions({ run = false } = {}) {
     if (!this.permissionHub) return this.options;
     let web = false;
-    try { this.permissionHub.checkTool('read_webpage', this.config.agent); web = true; } catch { /* Hub 不可见即禁用原生搜索。 */ }
+    if (!run) try { this.permissionHub.checkTool('read_webpage', this.config.agent); web = true; } catch { /* Hub 不可见即禁用原生搜索。 */ }
     return { ...this.options, config: { web_search: web ? this.config.launch.webSearch : 'disabled' } };
   }
-  async create() {
+  // 协作流程的岗位任务建会话时给 runId 与 tools：会话记下所属运行（不进普通会话列表），模型只看到岗位允许的工具；
+  // 运行会话不贡献记忆，一次岗位活的细节不进 Agent 的长期记忆。
+  async create({ runId = null, tools = null } = {}) {
     return this.atBoundary(async () => {
       this.config.agent?.assertCurrent();
       this.permissionHub?.checkAgent(this.config.agent);
-      const result = await this.rpc.request("thread/start", { ...this.userOptions(), cwd: this.userRuntime().workspaceDir, ...(this.tools?.gate ? { dynamicTools: this.tools.dynamicTools() } : {}) });
+      const dynamicTools = this.tools?.gate ? this.tools.dynamicTools().filter(tool => !tools || tools.includes(tool.name)) : null;
+      const result = await this.rpc.request("thread/start", { ...this.userOptions({ run: Boolean(runId) }), cwd: this.userRuntime().workspaceDir, ...(dynamicTools ? { dynamicTools } : {}) });
       if (this.config.agent) {
-        await this.config.agent.bind(result.thread.id);
+        await this.config.agent.bind(result.thread.id, runId ? { runId } : undefined);
         if (this.permissionHub) {
           const visible = new Set(this.permissionHub.visible().filter(r => r.type === 'knowledge').map(r => r.id));
           result.hubKnowledge = effectiveKnowledgeMounts(this.config.agent, this.permissionHub).map(m => m.kbId).filter(id => visible.has(id));
           await this.repository.query('UPDATE agent_data.conversations SET hub_knowledge=$4 WHERE instance_id=$1 AND owner_id=$2 AND id=$3', [result.thread.id, result.hubKnowledge]);
         }
-        await this.rpc.request("thread/memoryMode/set", { threadId: result.thread.id, mode: (this.rpc.multi ? this.config.agent.memory : this.config.memory).contribute ? "enabled" : "disabled" });
+        await this.rpc.request("thread/memoryMode/set", { threadId: result.thread.id, mode: !runId && (this.rpc.multi ? this.config.agent.memory : this.config.memory).contribute ? "enabled" : "disabled" });
       }
       return this.register(result);
     }, { allowBusy: true });
@@ -156,7 +161,7 @@ export class SessionService extends EventEmitter {
       let result;
       try {
         result = await this.rpc.request("thread/resume", {
-          ...this.userOptions(), threadId, cwd, excludeTurns: false,
+          ...this.userOptions({ run: Boolean(selected.run_id) }), threadId, cwd, excludeTurns: false,
           ...(legacyPath ? { path: legacyPath } : {})
         });
       } catch (error) {
