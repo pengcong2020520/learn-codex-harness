@@ -103,7 +103,7 @@ try {
     }
   }
   // --web 只跑需要真实 PostgreSQL 的浏览器用例（多 Agent 网页），另需 Chrome；默认清单不依赖浏览器。
-  const files = process.argv.includes("--web") ? ["tests/multi-agent-web.browser.mjs"] : ["tests/data.integration.mjs", "tests/admin-bootstrap.integration.mjs", "tests/knowledge.integration.mjs", "tests/hub-share.integration.mjs", "tests/coordination-pg.integration.mjs", "tests/sharding-pg.integration.mjs", "tests/sharding-security-pg.integration.mjs", "tests/sharding-hub-pg.integration.mjs", "tests/sharding-knowledge-pg.integration.mjs", "tests/replication-pg.integration.mjs", "tests/agent-homes-pg.integration.mjs", "tests/multi-agent-pg.integration.mjs"];
+  const files = process.argv.includes("--web") ? ["tests/multi-agent-web.browser.mjs"] : ["tests/data.integration.mjs", "tests/admin-bootstrap.integration.mjs", "tests/knowledge.integration.mjs", "tests/hub-share.integration.mjs", "tests/coordination-pg.integration.mjs", "tests/sharding-pg.integration.mjs", "tests/sharding-security-pg.integration.mjs", "tests/sharding-hub-pg.integration.mjs", "tests/sharding-knowledge-pg.integration.mjs", "tests/replication-pg.integration.mjs", "tests/agent-homes-pg.integration.mjs", "tests/multi-agent-pg.integration.mjs", "tests/flow-runs-pg.integration.mjs"];
   tests = spawn(process.execPath, process.argv.includes("--real-smoke") ? ["scripts/real-smoke.mjs"] : ["--import=./tests/fixtures/trace-ct001.mjs", "--test", "--test-concurrency=1", ...files], {
     stdio: "inherit",
     env: {

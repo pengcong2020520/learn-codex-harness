@@ -13,7 +13,7 @@ export const FLOW_LIMITS = Object.freeze({ flows: 8, maxSteps: 50, nodes: 50, po
 export const NODE_TYPES = Object.freeze(["task", "review", "gate", "done"]);
 const VERDICTS = Object.freeze({ pass: "pass", fail: "fail" });
 
-const NODE_ID = "^[a-z][a-z0-9_-]{0,47}$";
+export const NODE_ID = "^[a-z][a-z0-9_-]{0,47}$";
 const text = (max = 500) => ({ type: "string", minLength: 1, maxLength: max });
 const list = (items, max = 12) => ({ type: "array", items, uniqueItems: true, maxItems: max });
 const nodeId = { type: "string", pattern: NODE_ID };

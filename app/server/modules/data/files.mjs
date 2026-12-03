@@ -8,7 +8,8 @@ import { Parser } from "htmlparser2";
 import { userFileOperation } from '../runtimes/user-files.mjs';
 
 
-const MAX_BYTES = 256 * 1024;
+// 文本文件上限：文件工具写入与读取都按它截断，协作流程的产物检查也沿用它。
+export const MAX_BYTES = 256 * 1024;
 export const MAX_MEDIA_BYTES = 128 * 1024 * 1024;
 export function mediaFormat(content) {
   if (content.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'png';

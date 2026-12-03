@@ -31,6 +31,8 @@ export function runtimeHome(root, record) {
   if (!layout) throw new Error('CODEX_HOME 映射不在允许目录内。');
   return path.join(root, layout);
 }
+// 用户工作区文件的共享组：用户 uid 属主、此组可读写（目录 2770）。
+export const WORKSPACE_GID = 1000;
 // 系统父目录仅供穿越；不开放枚举。用户边界目录始终是 uid:1000 / 2770。
 function traversal(target, isolated) {
   directory(target);

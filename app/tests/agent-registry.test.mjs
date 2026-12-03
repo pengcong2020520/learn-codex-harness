@@ -158,21 +158,26 @@ test('同一 kbId 只允许完全相同的绑定', t => {
   assert.equal(loadAgentRegistry(root).list().length, 4);
 });
 
-test('任一 Agent 的知识库路径不能覆盖 agents/', t => {
+test('任一 Agent 的知识库路径不能覆盖 agents/ 与 projects/', t => {
   const root = projectRoot(t);
-  for (const id of ['alpha', 'beta']) for (const field of ['sourceRoot', 'wikiRoot']) for (const directory of ['agents', 'agents/private', '.']) {
+  for (const id of ['alpha', 'beta']) for (const field of ['sourceRoot', 'wikiRoot']) for (const directory of ['agents', 'agents/private', '.', 'projects']) {
     changeAgent(root, id, value => { value.bindings.knowledgeBases.shared[field] = directory; });
-    registryError(root, new RegExp(`Agent ${id}.*知识库 shared.*${field}.*覆盖 agents/`));
+    registryError(root, new RegExp(`Agent ${id}.*知识库 shared.*${field}.*覆盖 ${directory === 'projects' ? 'projects' : 'agents'}/`));
     changeAgent(root, id, value => { value.bindings.knowledgeBases.shared[field] = `knowledge/shared/${field === 'sourceRoot' ? 'source' : 'wiki'}`; });
   }
   assert.equal(loadAgentRegistry(root).list().length, 4);
 });
 
-test('默认 Agent 的资料源和产物不能覆盖 agents/，非默认项可使用该段', t => {
+test('默认 Agent 的资料源和产物不能覆盖 agents/ 与 projects/，非默认项可使用该段', t => {
   const root = projectRoot(t);
   for (const directory of ['agents', 'agents/private', '.']) {
     changeAgent(root, 'alpha', value => { value.agent.outputs.directory = directory; });
     registryError(root, /Agent alpha.*agent.outputs.directory.*覆盖 agents\//);
+  }
+  // 协作流程的项目工作区同样是保留目录。
+  for (const directory of ['projects', 'Projects/run']) {
+    changeAgent(root, 'alpha', value => { value.agent.outputs.directory = directory; });
+    registryError(root, /Agent alpha.*agent.outputs.directory.*覆盖 projects\/.*agents\/、projects\//);
   }
   changeAgent(root, 'alpha', value => { value.agent.outputs.directory = 'outputs/alpha'; value.bindings.sources.inputs = { type: 'files', root: 'agents/private' }; });
   registryError(root, /Agent alpha.*bindings.sources.inputs.root.*覆盖 agents\//);
