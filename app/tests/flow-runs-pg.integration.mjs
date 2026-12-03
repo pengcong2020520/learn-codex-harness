@@ -104,3 +104,17 @@ test('产物：每次发布版本递增，最新版本按产物取；决议与�
   await assert.rejects(() => ledger.pool.query(`INSERT INTO agent_data.run_decisions(instance_id,id,run_id,owner_id,node,decision,comment,decided_by)
     VALUES($1,$2,$3,$4,'confirm_prd','reject','  ',$4)`, [ledger.instanceId, randomUUID(), run.id, owner]), /run_decisions_check/);
 });
+
+test('运行会话：绑定时记下所属运行，普通会话列表看不到，按 id 仍能读取；运行号不能改绑', async t => {
+  const { ledger, create } = await setup(t);
+  const run = await create();
+  const repository = new Repository(ledger.pool, ledger.scope);
+  const step = randomUUID(), chat = randomUUID();
+  await repository.saveAgent({ hash: 'h'.repeat(64) });
+  await repository.bind(step, 'h'.repeat(64), '/w', '', 'developer', run.id);
+  await repository.bind(chat, 'h'.repeat(64), '/w', '', 'developer');
+  assert.deepEqual((await repository.listConversations()).map(item => item.id), [chat]);
+  assert.equal((await repository.conversation(step)).run_id, run.id);
+  await assert.rejects(() => repository.bind(step, 'h'.repeat(64), '/w', '', 'developer'), /会话归属或 Agent 版本冲突/);
+  await assert.rejects(() => repository.bind(chat, 'h'.repeat(64), '/w', '', 'developer', run.id), /会话归属或 Agent 版本冲突/);
+});

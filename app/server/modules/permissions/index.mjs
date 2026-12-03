@@ -10,6 +10,24 @@ import { AppError } from '../../../shared/errors.mjs';
 const covers = (root, value) => value === root || value.startsWith(root + '/');
 const denied = () => { throw new AppError('未授权的资源、动作或执行范围。', 403, 'FORBIDDEN'); };
 
+// 岗位视图下的 Agent：资料源与产物目录换成岗位视图，工具与 Skill 再按岗位收窄。
+// 文件工具、资源层与权限门都从"当前 Agent"读这些字段，换掉一处即全部生效；同一视图与 Agent 复用同一个对象。
+const views = new WeakMap();
+export function postAgent(agent, project) {
+  let byAgent = views.get(project);
+  if (!byAgent) views.set(project, byAgent = new WeakMap());
+  let view = byAgent.get(agent);
+  if (!view) {
+    view = Object.create(agent, {
+      sources: { value: project.sources }, outputs: { value: project.outputs },
+      availableSkills: { get: () => (agent.availableSkills || []).filter(skill => !project.skills || project.skills.includes(skill.id)) },
+      allowsTool: { value: name => agent.allowsTool(name) && (!project.tools || project.tools.includes(name)) },
+    });
+    byAgent.set(agent, view);
+  }
+  return view;
+}
+
 // One policy evaluator. Contexts can only be minted by this server; JSON tool arguments are never identities.
 export class PermissionGate {
   #contexts = new WeakSet();
@@ -38,6 +56,8 @@ export class PermissionGate {
     const execute = () => runIdentity({ ...(currentIdentity()?.userId === context.ownerId ? currentIdentity() : {}), userId: context.ownerId }, () => this.#storage.run({ context, signal }, operation));
     return this.permissionHub && context.policy ? this.permissionHub.run(context.policy, execute) : execute();
   }
+  // 当前执行上下文的岗位视图；不在任何上下文里时为 null，不抛错（供"当前 Agent"代理判断是否换成岗位视图）。
+  project() { return this.#storage.getStore()?.context?.project || null; }
   current() {
     const state = this.#storage.getStore();
     const context = state?.context;
@@ -49,11 +69,12 @@ export class PermissionGate {
     return context;
   }
   // grants 与 writes 来自 workflow 解析结果，只在本任务（当前步骤）的上下文里有效；writes 为 null 表示不收窄。
-  start(job, grants = [], writes = null) {
+  // project 是协作流程的岗位视图（只有岗位任务有）：本任务只能看到它，看不到 Agent 自己的资料与产物。
+  start(job, grants = [], writes = null, project = null) {
     if (this.runs.has(job.threadId)) denied();
     const controller = new AbortController();
     const context = this.issue({ kind: 'task', ownerId: job.userId, taskId: job.id, threadId: job.threadId,
-      grants: Object.freeze(grants.map(grant => Object.freeze({ ...grant }))), writes: writes ? Object.freeze([...writes]) : null, signal: controller.signal });
+      grants: Object.freeze(grants.map(grant => Object.freeze({ ...grant }))), writes: writes ? Object.freeze([...writes]) : null, project, signal: controller.signal });
     this.runs.set(job.threadId, { context, controller, turnId: null });
   }
   started(threadId, turnId) {
@@ -100,6 +121,7 @@ export class PermissionGate {
     }
     if (target.ownerId && (!target.kbId || !this.permissionHub)) can({ id: context.ownerId }, 'read', { type: 'personal', owner_id: target.ownerId });
     if (context.kind === 'media' && !((action === 'create' && target.path === context.path) || (action === 'tool.call' && target.name === 'generate_video'))) denied();
+    if (action === 'tool.call' && context.project?.tools && !context.project.tools.includes(target.name)) denied();
     if (action === 'tool.call') { if (context.kind === 'media') { if (!this.agent.allowsTool(target.name)) denied(); return; } if (this.permissionHub) this.permissionHub.checkTool(target.name, this.agent); else if (!this.agent.allowsTool(target.name)) denied(); return; }
     if (target.kbId) return this.mount(target.kbId, action);
     if (typeof target.path === 'string') {
@@ -107,6 +129,13 @@ export class PermissionGate {
       if (action === 'draft' && context.kind !== 'user') denied();
       if (action === 'create' && covers(scopedPath(this.agent.pathPrefix, DRAFTS_DIR), locator)) denied();
       if (locator.split('/').includes('..') || locator.includes('\\') || locator.startsWith('/')) denied();
+      // 岗位任务只看岗位视图：只读源可读、可列，暂存目录可新建；Agent 自己的资料源、产物目录和知识库目录都不可用。
+      if (context.project) {
+        const { sources, outputs } = context.project;
+        if (action === 'create') { if (!covers(outputs.directory, locator)) denied(); return; }
+        if (!['read', 'list'].includes(action) || !sources.some(source => covers(source.locator, locator) || (action === 'list' && (!locator || covers(locator, source.locator))))) denied();
+        return;
+      }
       for (const [kbId, binding] of Object.entries(this.bindings())) {
         if (covers(binding.wikiRoot, locator)) denied();
         if (covers(binding.sourceRoot, locator)) { if (!['read','list'].includes(action)) denied(); this.mount(kbId, 'read');

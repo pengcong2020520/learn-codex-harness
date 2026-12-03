@@ -8,6 +8,8 @@ import { resourcePath, covers } from "../data/paths.mjs";
 // 每一步怎么做仍由岗位 Agent 的 Codex 执行循环决定。执行、暂存与发布见编排执行（不在本模块）。
 // 检查只读暂存目录里的文件：轮次记录类检查（sources-cited、wiki-effective）不适用于流程。
 export const FLOW_CHECKS = Object.freeze(["file-exists", "format"]);
+// 项目工作区里放需求原文的目录：岗位可以读它，但不能写，产物也不能放在里面。
+export const INPUTS_DIR = "inputs";
 // 教程够用的上限：步数沿用设计稿的 50；文件大小与 Agent 包内资源一致。
 export const FLOW_LIMITS = Object.freeze({ flows: 8, maxSteps: 50, nodes: 50, posts: 16, artifacts: 50, fileBytes: 128 * 1024 });
 export const NODE_TYPES = Object.freeze(["task", "review", "gate", "done"]);
@@ -106,7 +108,9 @@ export function flowProblems(flow, { directory, agents }) {
   for (const [id, post] of Object.entries(flow.posts)) {
     const field = `posts.${id}`, entry = agents.get(post.agent);
     for (const [kind, values] of [["reads", post.reads], ["writes", post.writes]]) for (const value of values) {
-      try { resourcePath(value); } catch { add(`${field}.${kind}`, `目录 ${value} 不是项目工作区内的相对路径。`, "使用不含 ..、隐藏目录、反斜杠和冒号的相对目录。"); }
+      try { resourcePath(value); } catch { add(`${field}.${kind}`, `目录 ${value} 不是项目工作区内的相对路径。`, "使用不含 ..、隐藏目录、反斜杠和冒号的相对目录。"); continue; }
+      if (kind === "writes" && covers(INPUTS_DIR, sameKey(value)))
+        add(`${field}.writes`, `目录 ${value} 在 ${INPUTS_DIR}/ 里，那里只放需求原文，岗位不能写。`, `把可写目录换成 ${INPUTS_DIR}/ 以外的目录。`);
     }
     if (!entry) { add(`${field}.agent`, `Agent ${post.agent} 不在注册表里。`, "把这个 Agent 加进 project.json 的 agentDefinitions，或换成已注册的 Agent。"); continue; }
     if (!entry.exits.post) add(`${field}.agent`, `Agent ${post.agent} 没有开放岗位出口（exits.post）。`, "在该 Agent 的 agent.json 里开启 exits.post（需要 schemaVersion 1.3），或换一个 Agent。");
@@ -124,6 +128,7 @@ export function flowProblems(flow, { directory, agents }) {
     const field = `artifacts.${id}`;
     try { resourcePath(file); } catch { add(field, `路径 ${file} 不是项目工作区内的相对路径。`, "使用不含 ..、隐藏目录、反斜杠和冒号的相对文件路径。"); continue; }
     if (!/^[a-z0-9]{1,8}$/.test(extension(file))) add(field, `路径 ${file} 没有扩展名。`, "产物写成带扩展名的文件路径，例如 docs/prd.md。");
+    if (covers(INPUTS_DIR, sameKey(file))) add(field, `路径 ${file} 在 ${INPUTS_DIR}/ 里，那里只放需求原文。`, `把产物放到 ${INPUTS_DIR}/ 以外的目录，例如 docs/。`);
     for (const [other, otherFile] of paths) if (covers(sameKey(file), sameKey(otherFile)) || covers(sameKey(otherFile), sameKey(file)))
       add(field, `路径 ${file} 与产物 ${other} 的 ${otherFile} 相同或互相包含。`, "每个产物使用独立的文件路径。");
     paths.set(id, file);

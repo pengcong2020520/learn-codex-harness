@@ -51,8 +51,8 @@ npm run flow:check -- flows/my-flow/flow.json config/runtime/project.json       
 | 字段 | 说明 |
 | --- | --- |
 | `agent` | 注册表里的 Agent id；该 Agent 必须开放岗位出口（`exits.post`，本体格式 1.3） |
-| `reads` | 可读的项目目录 |
-| `writes` | 可写的项目目录 |
+| `reads` | 可读的项目目录；`inputs` 是运行开始时写入的需求原文 |
+| `writes` | 可写的项目目录，不能是 `inputs/` 或其中的目录 |
 | `tools`、`skills` | 可选：只能是该 Agent 已有工具、Skill 的子集，用来收窄 |
 
 节点：
@@ -69,7 +69,7 @@ npm run flow:check -- flows/my-flow/flow.json config/runtime/project.json       
 ## 装载时检查什么
 
 - 岗位：Agent 已注册且开放岗位出口；`tools`、`skills` 只能收窄。没有节点使用的岗位只给建议。
-- 产物：路径合法、带扩展名、互不相同也互不包含；扩展名在产出它的岗位 Agent 的 `outputs.formats` 里。
+- 产物：路径合法、带扩展名、互不相同也互不包含，不放在 `inputs/` 里；扩展名在产出它的岗位 Agent 的 `outputs.formats` 里。
 - 读写方向：节点的 `outputs` 在岗位 `writes` 内，`inputs` 在岗位 `reads` 内。
 - 每个产物恰好由一个节点产出；返工要回到这个节点，而不是另找节点重写。
 - 跳转目标都存在；`gate.reject` 和 `review.fail` 只能指向另一个 task 或 review 节点；`review.verdict.artifact` 是本节点产出的 `.json`。

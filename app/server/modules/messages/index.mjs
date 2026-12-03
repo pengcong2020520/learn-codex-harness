@@ -9,13 +9,18 @@ import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
 import { scopedPath } from "../data/paths.mjs";
 import { cancellable, executing, terminal } from "../data/jobs.mjs";
 import { checksPassed, runChecks, stepOf } from "../workflows/index.mjs";
+import { FLOW_STEP } from "../flows/steps.mjs";
 
 const CHAT = Object.freeze({ id: "chat", label: "普通对话", skill: null, params: null, grants: Object.freeze([]), checks: Object.freeze([]), steps: null });
+// 编排层提交岗位任务的凭据：只在本模块内可得，HTTP 请求无法伪造。
+const INTERNAL = Object.freeze({});
+const runThread = () => new AppError("这个会话属于协作流程的一次运行，由流程推进；请在运行页面查看或操作。", 403, "RUN_THREAD");
 
 // Product input scheduling only. Codex continues to own its Agent loop and context.
 export class MessageService {
-  constructor({ rpc, sessions, hub, config, store, queue, gate, permissionHub, files, usage = sessions.usage }) {
-    Object.assign(this, { rpc, sessions, hub, config, store, queue, gate, usage, permissionHub, files });
+  // flowSteps：协作流程岗位任务的 workflow 解析函数（多 Agent 且声明了流程时由装配处提供）。
+  constructor({ rpc, sessions, hub, config, store, queue, gate, permissionHub, files, flowSteps = null, usage = sessions.usage }) {
+    Object.assign(this, { rpc, sessions, hub, config, store, queue, gate, usage, permissionHub, files, flowSteps });
     if (!store) throw new Error("必须注入任务仓储。");
     this.backend = queue ? "postgres-outbox+redis" : "test";
     this.locks = new Map();
@@ -61,9 +66,11 @@ export class MessageService {
     return this.store.get(id);
   }
   // 多 Agent：带会话的入口必须在该会话所属 Agent 的运行环境里执行，否则改取该租约后重入。
-  async submit(body) {
-    if (this.rpc?.multi && !await this.rpc.onThread(body?.threadId)) return this.rpc.withThread(body.threadId, () => this.submit(body));
-    if (this.rpc.pool && !this.rpc.current()) return this.rpc.withOwner(currentIdentity().userId, () => this.submit(body));
+  async submit(body, options) {
+    if (this.rpc?.multi && !await this.rpc.onThread(body?.threadId)) return this.rpc.withThread(body.threadId, () => this.submit(body, options));
+    if (this.rpc.pool && !this.rpc.current()) return this.rpc.withOwner(currentIdentity().userId, () => this.submit(body, options));
+    const internal = options === INTERNAL;
+    if (body?.workflow === FLOW_STEP && !internal) throw new AppError("岗位任务只能由协作流程发起。", 403);
     this.permissionHub?.checkAgent(this.config.agent);
     if (this.closed || this.stopping || this.failure)
       throw new AppError("执行服务不可用；请核对状态，不要盲目重发。", 503);
@@ -83,6 +90,9 @@ export class MessageService {
       catch (error) { throw new AppError(error.message, 400, error.code); }
     }
     const workflow = this.resolve(this.legacyWorkflow(body));
+    // 岗位任务必须在岗位 Agent 的会话里执行，会话所属 Agent 只来自持久化记录。
+    if (workflow.id === FLOW_STEP && this.rpc?.multi && this.rpc.currentAgentId() !== workflow.agent)
+      throw new AppError(`岗位任务要由 Agent ${workflow.agent} 执行，这个会话属于别的 Agent。`, 409, "RUN_STATE");
     if (workflow.grants.length && this.gate) await this.gate.run(principal, () => this.gate.authorize(workflow.grants));
     const mode = body.mode || "enqueue";
     if (workflow.id !== "chat" && mode === "append") throw new AppError("Workflow 任务必须作为新任务提交；追加消息沿用当前任务的授权，不能更换 Workflow。", 403);
@@ -93,6 +103,7 @@ export class MessageService {
         ? requireId(body.targetTurnId, "追加目标 turn ID")
         : null;
     await this.sessions.ensure(threadId);
+    if (!internal) await this.userThread(threadId);
     return this.serial(threadId, async () => {
       if (this.closed || this.stopping || this.failure)
         throw new AppError("执行服务不可用。", 503);
@@ -163,8 +174,21 @@ export class MessageService {
       throw new AppError("knowledge 字段只接受 { kbId, operation: \"update\" }。", 400);
     return { id: "knowledge-maintain", params: { kbId: value.kbId } };
   }
+  // 编排层提交岗位任务：会话由编排层以运行主人身份在岗位 Agent 下新建；不经过 HTTP。
+  submitStep({ threadId, clientMessageId, text, params }) {
+    return this.submit({ threadId, clientMessageId, text, workflow: FLOW_STEP, params }, INTERNAL);
+  }
+  // 运行会话（conversations.run_id 非空）里的任务由编排层推进，用户不能在里面发消息或续跑队列；查看不受影响。
+  async userThread(threadId) {
+    if (!this.sessions.repository) return;
+    if ((await this.sessions.repository.conversation(threadId)).run_id) throw runThread();
+  }
   resolve({ id, params }) {
     if (typeof id !== "string") throw new AppError("workflow 必须是字符串。", 400);
+    if (id === FLOW_STEP) {
+      if (!this.flowSteps) throw new AppError("当前部署没有启用协作流程。", 403, "WORKFLOW_UNAVAILABLE");
+      return this.flowSteps(params);
+    }
     const workflows = this.config.agent?.workflows;
     if (!workflows) {
       if (id !== "chat") throw new AppError(`当前 Agent 没有启用这个 Workflow：${id}`, 403, "WORKFLOW_UNAVAILABLE");
@@ -181,6 +205,9 @@ export class MessageService {
   async ownedJob(id) {
     const job = await this.job(id);
     if (!job || (job.userId && job.userId !== currentIdentity()?.userId)) throw new AppError("任务不存在。", 404);
+    // 意见、确认、重做、重试、结束都经过这里：岗位任务与运行会话里的任何任务只由编排层改动。
+    if (job.workflow === FLOW_STEP) throw runThread();
+    await this.userThread(job.threadId);
     this.checkWorkflowAccess(job.workflow);
     return job;
   }
@@ -271,6 +298,9 @@ export class MessageService {
   // 模型在任务中提议另一个 workflow：只校验并记录为 proposed，不排队、不授权。由工具调用，context 来自权限门。
   async propose(context, { workflow: id, params = null, text, reason, ...rest }) {
     if (Object.keys(rest).length) throw new AppError("提议只接受 workflow、params、text 与 reason。", 400);
+    if (id === FLOW_STEP) throw new AppError("岗位任务只能由协作流程发起，不能提议。", 403);
+    // 运行会话里提议的任务一旦被确认就会以 Agent 的完整权限执行，绕过岗位视图，所以不允许提议。
+    if (context?.threadId) await this.userThread(context.threadId);
     const threadId = requireId(context.threadId, "会话 ID");
     const workflow = this.resolve({ id, params });
     if (workflow.id === "chat") throw new AppError("普通对话不需要提议，直接回答即可。", 400);
@@ -544,7 +574,7 @@ export class MessageService {
         if (chosen && hasImage) modelSource += "（含图片，已选能看图的模型）";
         await this.store.patch(job.id, { selectedModel: model, modelSource });
         await this.publish(threadId);
-        this.gate?.start(job, workflow.grants, step.writes);
+        this.gate?.start(job, workflow.grants, step.writes, workflow.project || null);
         gateStarted = true;
         this.sessions.prepareUsage(threadId, { model, taskId: job.id });
         if (!this.rpc.pool) sent = true;
@@ -724,6 +754,7 @@ export class MessageService {
     if (this.closed || this.stopping || this.failure)
       throw new AppError("请先重启执行服务，再核对状态。", 503);
     await this.sessions.ensure(threadId);
+    await this.userThread(threadId);
     return this.serial(threadId, async () => {
       for (const job of await this.store.list(threadId)) this.checkWorkflowAccess(job.workflow);
       await this.store.pause(threadId, false);

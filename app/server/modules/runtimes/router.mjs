@@ -68,13 +68,14 @@ export class RuntimeRouter extends EventEmitter {
       runOwner(owner, () => this.emit('notification', { ...message, runtimeOwner: owner, ...(agentId == null ? {} : { runtimeAgent: agentId }) }));
     });
   }
+  // view：可选的视图函数，由装配处设置（协作流程的岗位任务里把 Agent 换成岗位视图）；返回 null 表示不换。
   agent(base) {
     const router = this;
     return new Proxy(base, { get(target, key) {
       const owner = currentIdentity()?.userId;
       const current = owner && router.pool.current(owner)?.agent;
       if (!current && router.isolated) throw busyError();
-      const agent = current || target;
+      const agent = router.view?.(current || target) || current || target;
       const value = Reflect.get(agent, key);
       return typeof value === 'function' ? value.bind(agent) : value;
     } });

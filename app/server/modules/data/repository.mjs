@@ -34,14 +34,14 @@ export class Repository {
   async agentDescriptor(hash) {
     return (await this.query('SELECT descriptor FROM agent_data.agent_versions WHERE instance_id=$1 AND hash=$3 AND $2::uuid IS NOT NULL', [hash])).rows[0]?.descriptor;
   }
-  // agentId 只在多 Agent 时写入；单 Agent 部署保持为空。
-  async bind(threadId, hash, cwd, name = "", agentId = null) {
+  // agentId 只在多 Agent 时写入；单 Agent 部署保持为空。runId 只有协作流程岗位任务的会话才有，绑定后不能改。
+  async bind(threadId, hash, cwd, name = "", agentId = null, runId = null) {
     const result = await this.query(
-      `INSERT INTO agent_data.conversations(instance_id,id,owner_id,agent_hash,cwd,name,agent_id)
-      VALUES($1,$3,$2,$4,$5,$6,$7) ON CONFLICT(instance_id,id) DO UPDATE SET updated_at=now()
+      `INSERT INTO agent_data.conversations(instance_id,id,owner_id,agent_hash,cwd,name,agent_id,run_id)
+      VALUES($1,$3,$2,$4,$5,$6,$7,$8) ON CONFLICT(instance_id,id) DO UPDATE SET updated_at=now()
       WHERE conversations.owner_id=$2 AND conversations.agent_hash IS NOT DISTINCT FROM $4
-        AND conversations.agent_id IS NOT DISTINCT FROM $7 RETURNING id`,
-      [threadId, hash, cwd, name, agentId],
+        AND conversations.agent_id IS NOT DISTINCT FROM $7 AND conversations.run_id IS NOT DISTINCT FROM $8 RETURNING id`,
+      [threadId, hash, cwd, name, agentId, runId],
     );
     if (!result.rowCount)
       throw new AppError("会话归属或 Agent 版本冲突。", 409);
@@ -62,7 +62,7 @@ export class Repository {
     return (
       await this.query(
         `SELECT id,name,cwd,updated_at AS "updatedAt",${missingConversationSql} AS "replicaMissing",agent_id AS "agentId" FROM agent_data.conversations c
-      WHERE instance_id=$1 AND owner_id=$2 AND (strpos(lower(name),lower($3))>0 OR strpos(lower(id),lower($3))>0)
+      WHERE instance_id=$1 AND owner_id=$2 AND run_id IS NULL AND (strpos(lower(name),lower($3))>0 OR strpos(lower(id),lower($3))>0)
       ORDER BY updated_at DESC LIMIT 200`,
         [keyword],
       )
