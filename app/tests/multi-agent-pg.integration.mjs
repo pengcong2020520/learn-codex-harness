@@ -203,6 +203,11 @@ test('多 Agent：会话按 Agent 路由到各自的进程、角色、家园与�
   await until(async () => (await job('writing-hold'))?.status === 'completed', 30000);
   assert.equal(app.messages.failure, null);
   assert.deepEqual(provider.errors, []);
+  // 协作流程的岗位任务：多 Agent 时已装配解析（没有这个流程报 409，而不是"未启用"）；用户请求体带它一律 403。
+  assert.throws(() => app.messages.resolve({ id: 'flow-step', params: { flowId: 'none', runId: randomUUID(), node: 'build', attempt: 1 } }),
+    error => error.status === 409 && error.code === 'WORKFLOW_UNAVAILABLE');
+  assert.equal((await call('alice', '/messages', { threadId: review.id, clientMessageId: 'forged-step', text: '伪造',
+    workflow: 'flow-step', params: { flowId: 'none', runId: randomUUID(), node: 'build', attempt: 1 } })).status, 403);
 
   // M3：没有 agent_id 的旧会话归默认 Agent。
   const legacy = randomUUID();

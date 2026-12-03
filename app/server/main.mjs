@@ -180,7 +180,8 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
       return await runOwner(owner, () => runtimes.pool.withOwner(owner, value => ({ config, agent: value.agent, runtime: value.runtime, rpc, sessions, tools, memory, data, resources, gate, knowledge, usage, runtimes, close: () => lifecycle.close() })));
     }
     messages = new MessageService({ rpc, sessions, hub, config, store: data.jobs, queue: data.queue, gate, usage, permissionHub, files,
-      flowSteps: multi && agentRegistry.flows.size ? params => flowStepWorkflow(agentRegistry.flows, params) : null });
+      // 多 Agent 时总是可解析；流程不存在由 flowStepWorkflow 报 409。
+      flowSteps: multi ? params => flowStepWorkflow(agentRegistry.flows, params) : null });
     runtimes.attach({ sessions, messages });
     // 单 owner 的 isBusy 查询失败由池记录并跳过；LISTEN 连接断开仍需全局停止。
     lifecycle.defer(await runtimes.open(error => { safeLog(error.message); void messages.fail(error); }));
