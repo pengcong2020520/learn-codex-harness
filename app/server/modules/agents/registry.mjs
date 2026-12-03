@@ -4,15 +4,19 @@ import { AgentDefinition } from "./index.mjs";
 import { readAgentSelection, selectAgentFile, PROJECT_FILE, PROJECT_KEYS } from "./selection.mjs";
 import { loadFlows } from "../flows/definition.mjs";
 import { AGENT_HOMES, agentPathPrefix } from "../runtimes/directories.mjs";
+import { PROJECTS_DIR } from "../../../shared/workspace.mjs";
 export { hasMultiAgentSelection } from "./selection.mjs";
 
 const defaultConfigFile = PROJECT_FILE;
 const agentLabel = (root, file, id) => `${path.relative(root, file)}（Agent ${id || "未识别"}）`;
-// 按路径段比较且不区分大小写：macOS 默认文件系统里 Agents 与 agents 是同一个目录。
-const coversPrivateHome = (workspace, value) => {
+// 保留目录：其他 Agent 的家园和协作流程的项目工作区，默认 Agent 与共享知识库都不能覆盖。
+const RESERVED = Object.freeze([AGENT_HOMES, PROJECTS_DIR]);
+// 按路径段比较且不区分大小写：macOS 默认文件系统里 Agents 与 agents 是同一个目录。返回被覆盖的保留目录名。
+const coveredReserved = (workspace, value) => {
   const relative = path.relative(workspace, path.resolve(workspace, value));
   const parts = relative ? relative.split(path.sep) : [];
-  return !parts.length || parts[0].toLowerCase() === AGENT_HOMES || parts.every(part => part === "..");
+  if (!parts.length || parts.every(part => part === "..")) return RESERVED[0];
+  return RESERVED.find(name => parts[0].toLowerCase() === name) || null;
 };
 
 // 节点只在 /app/ 提供默认 Agent 的自带前端；其他 Agent 的前端不知道请求该带哪个 Agent，暂不提供入口。
@@ -34,20 +38,19 @@ function loadEntry(root, requested, index, defaultId, configFile) {
   catch { throw new Error(`${configFile} 的 agentDefinitions[${index}] 指向 ${path.relative(root, file)}，文件不存在或 JSON 无效，请修正路径和内容。`); }
   const id = raw?.agent?.id;
   const workspace = path.resolve(path.dirname(file), raw?.bindings?.workspaceDir || "");
-  // 知识库为多个 Agent 共享，不加家园前缀；因此每个绑定都不能覆盖 agents/。
+  // 知识库为多个 Agent 共享，不加家园前缀；因此每个绑定都不能覆盖保留目录。
   for (const [kbId, binding] of Object.entries(raw?.bindings?.knowledgeBases || {})) for (const field of ["sourceRoot", "wikiRoot"]) {
     const value = binding?.[field];
-    if (typeof value === "string" && coversPrivateHome(workspace, value))
-      throw new Error(`${agentLabel(root, file, id)} 的知识库 ${kbId} 的 ${field}=${value} 覆盖 agents/，请改用不包含 agents/ 的知识库目录。`);
+    const reserved = typeof value === "string" && coveredReserved(workspace, value);
+    if (reserved) throw new Error(`${agentLabel(root, file, id)} 的知识库 ${kbId} 的 ${field}=${value} 覆盖 ${reserved}/，请改用不包含 ${RESERVED.map(name => `${name}/`).join("、")} 的知识库目录。`);
   }
-  // 默认家园直接包含 agents/；宽泛资料目录会把其他 Agent 的家园暴露给默认 Agent。
+  // 默认家园直接包含 agents/ 与 projects/；宽泛资料目录会把其他 Agent 的家园和流程项目暴露给默认 Agent。
   if (id === defaultId) for (const [field, value] of [
     ...Object.entries(raw?.bindings?.sources || {}).map(([name, source]) => [`bindings.sources.${name}.root`, source?.root]),
     ["agent.outputs.directory", raw?.agent?.outputs?.directory],
   ]) {
-    if (typeof value !== "string") continue;
-    if (coversPrivateHome(workspace, value))
-      throw new Error(`${agentLabel(root, file, id)} 的 ${field}=${value} 覆盖 agents/，请改用不包含 agents/ 的资料或产物目录。`);
+    const reserved = typeof value === "string" && coveredReserved(workspace, value);
+    if (reserved) throw new Error(`${agentLabel(root, file, id)} 的 ${field}=${value} 覆盖 ${reserved}/，请改用不包含 ${RESERVED.map(name => `${name}/`).join("、")} 的资料或产物目录。`);
   }
   try {
     // 默认 Agent 沿用用户工作区原有路径；其他 Agent 的资料与产物都在 agents/<id>/ 下（M2）。

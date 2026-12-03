@@ -3,3 +3,5 @@
 export const UPLOADS_DIR = 'inputs/uploads';
 export const DRAFTS_DIR = 'inputs/drafts';
 export const ARTIFACT_ROOTS = Object.freeze(['outputs', 'inputs']);
+// 协作流程每次运行的项目工作区：projects/<运行号>/，只由编排层读写，Agent 的资料源与产物不能覆盖它。
+export const PROJECTS_DIR = 'projects';

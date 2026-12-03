@@ -265,7 +265,9 @@ test('migration: 迁移登记可重入，不重复执行已登记版本；新 SQ
   }, release() {} };
   const pool = { connect: async () => client };
   await migrate(pool); await migrate(pool);
-  assert.equal(rows.length, 26); assert.equal(scripts.length, 1);
+  // schema.sql 加上 migrations/ 下的每个文件都必须登记，漏登记的新迁移在这里就会暴露。
+  const files = fs.readdirSync(path.join(import.meta.dirname, '../server/modules/data/migrations')).filter(name => name.endsWith('.sql'));
+  assert.equal(rows.length, files.length + 1); assert.equal(scripts.length, 1);
   assert.match(scripts[0], /CREATE TABLE IF NOT EXISTS agent_data.auth_sessions/);
   assert.match(scripts[0], /role IN \('admin','user'\)/);
   assert.match(scripts[0], /users_username_normalized/);

@@ -30,7 +30,7 @@ npm run agent:use -- examples/web-team/project.json   # 直接采用一份写好
 - 所有 Agent 的 `bindings.workspaceDir` 指向同一个工作区；
 - 委派目标必须在列表里，并开放 `exits.post`；
 - 同一个 `kbId` 在不同 Agent 中的 `sourceRoot`、`wikiRoot` 必须相同，它们共用同一个知识库；
-- 默认 Agent 的资料源、产物目录与任何知识库目录都不能覆盖 `agents/`。
+- 默认 Agent 的资料源、产物目录与任何知识库目录都不能覆盖 `agents/` 和 `projects/`（协作流程每次运行的项目工作区，见 [协作流程](flows.md)）。
 
 `schemaVersion` 1.0–1.2 的 Agent 只开放对话出口。多 Agent 需要 PostgreSQL 数据层。
 
