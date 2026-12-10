@@ -38,6 +38,26 @@ test('Redis 恢复后本机兜底幂等键在 TTL 内仍拒绝，并同步剩余
   now = 1101;
   assert.equal(typeof await guard.acquireIdempotencyKey('same-task', 1000), 'function');
 });
+test('幂等键 release 等待 Redis 删除后才允许重新取得', async () => {
+  const entries = new Map(); let finishDelete;
+  const client = { isReady: true, async set(key, value, options) {
+    if (options.NX && entries.has(key)) return null;
+    entries.set(key, value); return 'OK';
+  }, eval(_, { keys, arguments: args }) {
+    return new Promise(resolve => { finishDelete = () => {
+      if (entries.get(keys[0]) === args[0]) entries.delete(keys[0]);
+      resolve(1);
+    }; });
+  } };
+  const guard = new RedisGuard({ client });
+  const release = await guard.acquireIdempotencyKey('same-task', 1000);
+  const done = release();
+  assert.equal(typeof done?.then, 'function');
+  assert.equal(await guard.acquireIdempotencyKey('same-task', 1000), null);
+  finishDelete();
+  await done;
+  assert.equal(typeof await guard.acquireIdempotencyKey('same-task', 1000), 'function');
+});
 
 test('Redis 队列空闲时指数退避，工作或唤醒立即回到基础间隔，自定义间隔保持原值', async () => {
   const queue = new RedisQueue('redis://127.0.0.1:1', 'unit', {}, { pollInterval: 5, maxPollInterval: 40 });

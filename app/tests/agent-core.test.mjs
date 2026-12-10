@@ -14,13 +14,13 @@ function edit(root, change) {
   const file = path.join(root, "agents/writing/agent.json"), value = JSON.parse(fs.readFileSync(file));
   change(value); fs.writeFileSync(file, JSON.stringify(value));
 }
-async function assemble(t, change = () => {}) {
+async function assemble(t, change = () => {}, toolOptions = {}) {
   const root = installToolFixture(tempRoot(t)); edit(root, change);
   const config = loadServerConfig(root, fixture), agent = new AgentDefinition(root);
   const runtime = await prepareRun(config.launch, root, { workspaceDir: agent.workspacePath, instructions: agent.instructions });
   agent.configure(config, runtime);
   const files = createFileTools(root, { workspaceDir: runtime.workspaceDir, sources: agent.sources, outputs: agent.outputs, assertCurrent: () => agent.assertCurrent() });
-  const registry = await createToolService(root, { agent, files }); agent.activate(registry.version);
+  const registry = await createToolService(root, { agent, files, ...toolOptions }); agent.activate(registry.version);
   return { root, config, agent, runtime, files, registry };
 }
 
@@ -147,6 +147,46 @@ test('Agent 包上层目录被符号链接替换也立即撤销', async t => {
   fs.symlinkSync(moved, directory, 'dir');
   try { assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED'); }
   finally { fs.rmSync(directory); fs.renameSync(moved, directory); }
+});
+test('工具上层目录被符号链接替换也立即拒绝', async t => {
+  for (const relative of ['config', 'server/modules']) await t.test(relative, async inner => {
+    const { root, registry } = await assemble(inner);
+    const directory = path.join(root, relative), moved = `${directory}-moved`;
+    fs.renameSync(directory, moved);
+    fs.symlinkSync(moved, directory, 'dir');
+    try {
+      assert.deepEqual(registry.specs, []);
+      assert.equal((await registry.call({ tool: 'list_files', arguments: {} })).success, false);
+    } finally { fs.unlinkSync(directory); fs.renameSync(moved, directory); }
+  });
+});
+test('文件元数据碰撞时定期内容校验仍拒绝 Agent 与工具篡改', async t => {
+  for (const relative of ['agents/writing/role.md', 'config/tools/files.json', 'server/modules/tools/files.mjs']) await t.test(relative, async inner => {
+    let clock = 0;
+    const { root, agent, registry } = await assemble(inner, () => {}, { verifyIntervalMs: 1, stampNow: () => clock });
+    agent.sourceStamps.now = () => clock;
+    agent.sourceStamps.verifyIntervalMs = 1;
+    agent.sourceStamps.verifiedAt = clock;
+    const file = path.join(root, relative), oldStat = fs.lstatSync(file, { bigint: true });
+    const body = fs.readFileSync(file), tampered = Buffer.from(body);
+    tampered[0] ^= 1; fs.writeFileSync(file, tampered);
+    const original = fs.lstatSync;
+    fs.lstatSync = function (target, options) {
+      if (String(target) === file) return oldStat;
+      return original.call(this, target, options);
+    };
+    try {
+      if (relative.startsWith('agents/')) {
+        agent.assertCurrent();
+        clock = 1;
+        assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
+      } else {
+        assert.ok(registry.specs.length > 0);
+        clock = 1;
+        assert.deepEqual(registry.specs, []);
+      }
+    } finally { fs.lstatSync = original; }
+  });
 });
 
 test("描述符不复制正文或密钥；无绑定的旧会话和不兼容版本明确拒绝", async t => {

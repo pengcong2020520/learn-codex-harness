@@ -11,9 +11,20 @@ import { FileStamps } from '../data/file-stamps.mjs';
 // 配置和实现都是部署者信任的代码，不从 workspace、网页或模型输出加载。
 export function readToolSources(root) {
   const files = new Map();
+  const resolvedRoot = path.resolve(root), realRoot = fs.realpathSync(resolvedRoot);
+  function trustedDirectory(relative) {
+    let current = resolvedRoot;
+    for (const part of ["", ...relative.split(path.sep).filter(Boolean)]) {
+      current = part ? path.join(current, part) : current;
+      const stat = fs.lstatSync(current);
+      const real = fs.realpathSync(current);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || (real !== realRoot && !real.startsWith(`${realRoot}${path.sep}`)))
+        throw new Error("工具目录不能是符号链接或离开受信目录。");
+    }
+  }
   function collect(relative, extension) {
     const directory = path.join(root, relative);
-    if (fs.lstatSync(directory).isSymbolicLink()) throw new Error("工具目录不能是符号链接。");
+    trustedDirectory(relative);
     for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.name.startsWith(".")) continue;
       const name = path.join(relative, item.name);
@@ -32,13 +43,16 @@ export function readToolSources(root) {
   return { files, version: hash.digest("hex") };
 }
 
-export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir } = {}) {
+export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir,
+  verifyIntervalMs = 2000, stampNow = Date.now } = {}) {
   const policy = files ? null : agent || new AgentDefinition(root);
   const fileService = files || createFileTools(root, { workspaceDir: workspaceDir || policy.workspacePath, sources: policy.sources, outputs: policy.outputs });
   const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
   const entries = new Map(), groups = [];
   const toolStamps = new FileStamps([...source.files.keys()].map(file => path.join(root, file)),
-    [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')]);
+    [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')],
+    [root, path.join(root, 'config'), path.join(root, 'server'), path.join(root, 'server/modules')],
+    { verifyIntervalMs, now: stampNow });
   let currentVersion = source.version, currentFiles = source.files;
   // 接受工具删除/禁用后立即收紧旧快照，回滚实现不会恢复已经撤销的入口。
   const currentNames = () => {

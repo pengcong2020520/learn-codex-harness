@@ -485,7 +485,10 @@ export class MessageService {
     const entitlement = await this.permissionHub?.plan(job.userId, ownedRunning.size);
     if (entitlement?.concurrencyBlocked) return;
     let legacyBudget;
-    try { legacyBudget = await this.usage?.budgetStatus(); }
+    try {
+      if (this.usage?.usageError) await this.usage.flushFailed?.();
+      legacyBudget = await this.usage?.budgetStatus();
+    }
     catch (error) { if (error === this.usage?.usageError) return; throw error; }
     const budget = entitlement?.exceeded ? entitlement : legacyBudget;
     if (budget?.exceeded) {

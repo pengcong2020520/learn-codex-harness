@@ -87,7 +87,8 @@ export class RedisGuard {
     const release = entry => () => {
       entry.released = true;
       if (this.keys.get(redisKey)?.token === entry.token) this.keys.delete(redisKey);
-      if (entry.synced && this.available()) this.client.eval(RELEASE_KEY, { keys: [redisKey], arguments: [entry.token] }).catch(() => {});
+      if (entry.syncing) return entry.syncing;
+      if (entry.synced && this.available()) return this.client.eval(RELEASE_KEY, { keys: [redisKey], arguments: [entry.token] }).catch(() => {});
     };
     const memory = () => {
       const existing = this.keys.get(redisKey);

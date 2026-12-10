@@ -9,9 +9,14 @@ const signature = (file, identityOnly = false) => {
   return (identityOnly ? identityFields : fields).map(field => String(stat[field])).join(':');
 };
 
-// 首次遍历目录；热路径只 lstat 已知文件与目录。目录时间戳能触发新增/删除文件的重新哈希。
+// 首次遍历目录；热路径只 lstat 已知文件与目录，定期重新哈希可覆盖时间戳碰撞。
 export class FileStamps {
-  constructor(files, directories = [], ancestors = []) { this.ancestors = new Set(ancestors); this.refresh(files, directories); }
+  constructor(files, directories = [], ancestors = [], { verifyIntervalMs = 2000, now = Date.now } = {}) {
+    this.ancestors = new Set(ancestors);
+    this.verifyIntervalMs = verifyIntervalMs;
+    this.now = now;
+    this.refresh(files, directories);
+  }
   refresh(files, directories = []) {
     const paths = new Set([...this.ancestors, ...files]);
     const walk = directory => {
@@ -20,8 +25,10 @@ export class FileStamps {
     };
     for (const directory of directories) walk(directory);
     this.stamps = new Map([...paths].map(file => [file, signature(file, this.ancestors.has(file))]));
+    this.verifiedAt = this.now();
   }
   unchanged() {
+    if (this.now() - this.verifiedAt >= this.verifyIntervalMs) return false;
     try { return [...this.stamps].every(([file, value]) => signature(file, this.ancestors.has(file)) === value); }
     catch { return false; }
   }

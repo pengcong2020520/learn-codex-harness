@@ -256,6 +256,59 @@ test('对话用量写入失败后同一通知重放原 eventKey，落库前不�
   assert.equal(usage.usageError, null);
   await usage.budgetStatus();
 });
+test('没有新通知时也按原 eventKey 自动重试失败用量，落库后解除预算阻断', async () => {
+  const keys = []; let fail = true, recovered = 0;
+  const usage = ledger({ pool: { async query(sql, values) {
+    if (sql.startsWith('INSERT')) { keys.push(values[16]); if (fail) throw new Error('暂时不可用'); }
+    return { rows: [] };
+  } }, scope: { instanceId: 'instance', ownerId: 'owner' }, retryBaseMs: 10, retryMaxMs: 20 });
+  usage.on('recovered', () => recovered++);
+  const event = { threadId: 'thread-1', turnId: 'turn-1', tokenUsage: tokens(120) };
+  await assert.rejects(usage.recordChat(event, { model: 'example/chat' }), /暂时不可用/);
+  assert.equal(usage.threadTotals.has('thread-1'), false);
+  await assert.rejects(usage.budgetStatus(), /暂时不可用/);
+  fail = false;
+  await until(() => usage.usageError === null, 1000);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.equal(usage.threadTotals.get('thread-1'), 120);
+  assert.equal(recovered, 1);
+  await usage.budgetStatus();
+});
+test('派发前主动冲刷失败用量，数据库恢复即可继续排队任务', async t => {
+  const r = await rig(t), usage = r.sessions.usage;
+  const error = new Error('暂时不可用'); let attempts = 0;
+  usage.usageError = error;
+  usage.flushFailed = async () => {
+    attempts++;
+    if (attempts === 1) throw error;
+    usage.usageError = null;
+  };
+  await r.submit('继续工作', 'usage-active-recovery');
+  await until(() => r.messages.job('usage-active-recovery').status === 'queued');
+  await until(() => attempts === 1);
+  r.messages.schedule();
+  await until(() => r.messages.job('usage-active-recovery').status === 'running');
+  assert.equal(attempts, 2);
+});
+test('失败用量自动重试成功后无需新通知就唤醒排队任务', async t => {
+  const r = await rig(t), usage = r.sessions.usage;
+  const keys = []; let fail = true;
+  usage.pool = { async query(sql, values) {
+    if (sql.startsWith('INSERT')) { keys.push(values[16]); if (fail) throw new Error('暂时不可用'); }
+    return { rows: [] };
+  } };
+  usage.scope = { instanceId: 'instance', ownerId: 'owner' };
+  usage.retryBaseMs = 20; usage.retryMaxMs = 40; usage.retryDelay = 20;
+  await assert.rejects(usage.recordChat({ threadId: r.session.id, turnId: 'turn-1', tokenUsage: tokens(120) }, { model: 'example/chat' }), /暂时不可用/);
+  r.sessions.emit('usageError', usage.usageError);
+  await r.submit('继续工作', 'usage-timer-recovery');
+  await until(() => keys.length >= 2);
+  assert.equal(r.messages.job('usage-timer-recovery').status, 'queued');
+  fail = false;
+  await until(() => r.messages.job('usage-timer-recovery').status === 'running');
+  assert.equal(usage.usageError, null);
+  assert.ok(keys.every(key => key === keys[0]));
+});
 test('用量瞬断期间任务保持排队，健康写入后重新派发而不关闭执行服务', async t => {
   const r = await rig(t), usage = r.sessions.usage;
   const error = new Error('暂时不可用');

@@ -2,6 +2,7 @@ import { businessQuery } from '../data/write.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 import { budgetConfig } from './config.mjs';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 
 const formatters = new Map();
 export function dayKey(time, timezone) {
@@ -38,8 +39,10 @@ function add(target, row) {
   target.estimatedCost += Number(row.estimatedCost);
 }
 
-export class UsageService {
-  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now, maxThreadTotals = 10000 } = {}) {
+export class UsageService extends EventEmitter {
+  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now, maxThreadTotals = 10000,
+    retryBaseMs = 200, retryMaxMs = 2000 } = {}) {
+    super();
     Object.assign(this, { pool, scope, registry, budget, now });
     this.storage = pool ? 'postgres' : 'memory';
     this.currency = registry?.currency || 'CNY';
@@ -50,6 +53,12 @@ export class UsageService {
     this.failedChatEvents = new Set();
     this.maxThreadTotals = maxThreadTotals;
     this.usageError = null;
+    this.retryBaseMs = retryBaseMs;
+    this.retryMaxMs = Math.max(retryBaseMs, retryMaxMs);
+    this.retryDelay = retryBaseMs;
+    this.retryTimer = null;
+    this.flushPromise = null;
+    this.closed = false;
   }
   record({ source, model, threadId = null, turnId = null, taskId = null, inputTokens = 0, cachedInputTokens = 0,
     outputTokens = 0, reasoningOutputTokens = 0, totalTokens = inputTokens + outputTokens, units = null, eventKey = null, createdAt = this.now() }) {
@@ -77,7 +86,7 @@ export class UsageService {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(instance_id,owner_id,event_key) DO NOTHING`,
       [this.scope.instanceId, ownerId, new Date(createdAt), threadId, turnId, taskId, source, model,
         inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units, this.currency, cost, eventKey]);
-    }).then(() => { if (!this.failedChatEvents.size) this.usageError = null; }, error => { this.usageError = error; throw error; });
+    }).then(() => { if (!this.chatEvents.size && !this.failedChatEvents.size) this.usageError = null; }, error => { this.usageError = error; throw error; });
     this.pending = next.catch(() => {});
     return next;
   }
@@ -102,13 +111,45 @@ export class UsageService {
       this.threadTotals.delete(event.threadId);
       this.threadTotals.set(event.threadId, Math.max(previous, event.total));
       while (this.threadTotals.size > this.maxThreadTotals) this.threadTotals.delete(this.threadTotals.keys().next().value);
-      if (!this.failedChatEvents.size) this.usageError = null;
+      if (!this.chatEvents.size && !this.failedChatEvents.size) {
+        const recovering = Boolean(this.usageError);
+        this.usageError = null;
+        clearTimeout(this.retryTimer); this.retryTimer = null; this.retryDelay = this.retryBaseMs;
+        if (recovering) this.emit('recovered');
+      }
     }, error => {
       event.failed = true;
       this.failedChatEvents.add(event.eventKey);
+      this.scheduleRetry();
       throw error;
     }).finally(() => { event.promise = null; });
     return event.promise;
+  }
+  scheduleRetry() {
+    if (this.closed || this.retryTimer || !this.failedChatEvents.size) return;
+    const delay = this.retryDelay;
+    this.retryDelay = Math.min(this.retryMaxMs, delay * 2);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flushFailed().catch(() => {});
+    }, delay);
+    this.retryTimer.unref?.();
+  }
+  flushFailed() {
+    if (this.flushPromise) return this.flushPromise;
+    const events = [...this.failedChatEvents].map(key => this.chatEvents.get(key)).filter(Boolean);
+    if (!events.length) return Promise.resolve();
+    const next = Promise.allSettled(events.map(event => this.persistChat(event))).then(results => {
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    });
+    this.flushPromise = next.finally(() => { this.flushPromise = null; });
+    return this.flushPromise;
+  }
+  close() {
+    this.closed = true;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
   async grouped(start, end) {
     await this.pending;
