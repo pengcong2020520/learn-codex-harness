@@ -10,7 +10,7 @@ import { FileStamps } from '../data/file-stamps.mjs';
 
 // 配置和实现都是部署者信任的代码，不从 workspace、网页或模型输出加载。
 export function readToolSources(root) {
-  const files = new Map();
+  const files = new Map(), directories = new Map();
   const resolvedRoot = path.resolve(root), realRoot = fs.realpathSync(resolvedRoot);
   function trustedDirectory(relative) {
     let current = resolvedRoot;
@@ -23,15 +23,16 @@ export function readToolSources(root) {
     }
   }
   function collect(relative, extension) {
-    const directory = path.join(root, relative);
+    const directory = path.join(resolvedRoot, relative);
     trustedDirectory(relative);
+    directories.set(directory, fs.lstatSync(directory, { bigint: true }));
     for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (item.name.startsWith(".")) continue;
       const name = path.join(relative, item.name);
       if (item.isSymbolicLink()) throw new Error("工具目录不接受符号链接。");
       if (item.isDirectory()) { collect(name, extension); continue; }
       if (!item.isFile() || !name.endsWith(extension)) continue;
-      const body = fs.readFileSync(path.join(root, name));
+      const body = fs.readFileSync(path.join(resolvedRoot, name));
       if (body.length > 1024 * 1024 || files.size >= 200) throw new Error("工具目录过大。");
       files.set(name, body);
     }
@@ -40,7 +41,7 @@ export function readToolSources(root) {
   collect("server/modules/tools", ".mjs");
   const hash = createHash("sha256");
   for (const [name, body] of files) hash.update(name).update("\0").update(body).update("\0");
-  return { files, version: hash.digest("hex") };
+  return { files, directories, version: hash.digest("hex") };
 }
 
 export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir } = {}) {
@@ -48,23 +49,16 @@ export async function createToolService(root, { source = readToolSources(root), 
   const fileService = files || createFileTools(root, { workspaceDir: workspaceDir || policy.workspacePath, sources: policy.sources, outputs: policy.outputs });
   const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
   const entries = new Map(), groups = [], enabledNames = new Set(), noNames = new Set();
-  const toolStamps = new FileStamps([...source.files.keys()].map(file => path.join(root, file)),
-    [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')],
-    [root, path.join(root, 'config'), path.join(root, 'server'), path.join(root, 'server/modules')]);
-  let currentVersion = source.version;
+  const resolvedRoot = path.resolve(root);
+  const toolStamps = new FileStamps(new Map([...source.files].map(([file, body]) => [path.join(resolvedRoot, file), body])), source.directories,
+    [resolvedRoot, path.join(resolvedRoot, 'config'), path.join(resolvedRoot, 'server'), path.join(resolvedRoot, 'server/modules')]);
+  let revoked = false;
   // 接受工具删除/禁用后立即收紧旧快照，回滚实现不会恢复已经撤销的入口。
   const currentNames = () => {
     if (!agent) return null;
     agent.assertCurrent();
-    if (!toolStamps.unchanged()) {
-      try {
-        const current = readToolSources(root);
-        currentVersion = current.version;
-        toolStamps.refresh([...current.files.keys()].map(file => path.join(root, file)),
-          [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')]);
-      } catch { currentVersion = null; }
-    }
-    return currentVersion === source.version ? enabledNames : noNames;
+    if (!revoked && !toolStamps.unchanged()) revoked = true;
+    return revoked ? noNames : enabledNames;
   };
   for (const [file, body] of source.files) {
     if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;

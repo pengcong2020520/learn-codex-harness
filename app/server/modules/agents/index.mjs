@@ -21,14 +21,16 @@ const inside = (root, file) => file === root || file.startsWith(root + path.sep)
 const freeze = value => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } return value; };
 
 // 受信 Agent 包只同步约定目录下的文本资源；脚本与二进制不进入运行时，Hub 上传白名单独立维护。
-export function skillFiles(directory) {
+export function skillFiles(directory, foundDirectories = new Map()) {
   const files = [];
   const directories = new Set(["references", "themes", "schemas", "examples", "resources"]);
   const allowed = name => name === "SKILL.md" || /^(?:NOTICE\.md|LICENSE(?:-[a-zA-Z0-9-]+)?\.txt)$/.test(name)
     || /^references\/.+\.(md|txt)$/.test(name) || /^themes\/.+\.md$/.test(name)
     || /^(schemas|examples|resources)\/.+\.json$/.test(name);
   const walk = relative => {
-    for (const entry of fs.readdirSync(path.join(directory, relative), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const current = path.join(directory, relative);
+    foundDirectories.set(current, fs.lstatSync(current, { bigint: true }));
+    for (const entry of fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       // 按码点排序：Skill 指纹不能随系统语言环境变化。
       if (entry.name.startsWith(".")) continue;
       const name = relative ? `${relative}/${entry.name}` : entry.name;
@@ -46,7 +48,7 @@ export function skillFiles(directory) {
   if (files.length > 50) throw new Error("Skill 文件过多。");
   return files;
 }
-const skillDigest = (directory, files) => digest(files.map(name => [name, digest(fs.readFileSync(path.join(directory, name)))]));
+const skillDigest = (directory, files, contents) => digest(files.map(name => [name, digest(contents?.get(path.join(directory, name)) ?? fs.readFileSync(path.join(directory, name)))]));
 
 function trustedFile(file, root, boundary = root, expectedRoot = fs.realpathSync(root)) {
   if (!inside(root, file) || !inside(boundary, root)) throw new Error("角色路径必须位于 Agent 配置目录内。");
@@ -66,6 +68,11 @@ export class AgentDefinition {
   constructor(root, file = selectAgentFile(root), { pathPrefix = null } = {}) {
     this.root = root; this.file = path.resolve(file);
     this.revocation = new AbortController();
+    const sourceContents = new Map(), sourceDirectories = new Map();
+    const readSource = file => {
+      if (!sourceContents.has(file)) sourceContents.set(file, fs.readFileSync(file));
+      return sourceContents.get(file);
+    };
     const directory = path.dirname(this.file);
     this.agentBoundary = inside(path.resolve(root), directory) ? path.resolve(root) : directory;
     this.agentRealDirectory = fs.realpathSync(directory);
@@ -75,7 +82,7 @@ export class AgentDefinition {
       ancestor = path.join(ancestor, part); this.agentAncestors.push(ancestor);
     }
     if (fs.lstatSync(this.file).size > 1024 * 1024) throw new Error("Agent 定义超过 1 MiB。");
-    this.raw = fs.readFileSync(trustedFile(this.file, directory, this.agentBoundary, this.agentRealDirectory), "utf8");
+    this.raw = readSource(trustedFile(this.file, directory, this.agentBoundary, this.agentRealDirectory)).toString('utf8');
     const definition = validateDefinition(JSON.parse(this.raw));
     this.definition = freeze(definition);
     const { agent, bindings } = definition;
@@ -99,7 +106,8 @@ export class AgentDefinition {
     validateUi(directory, agent.ui, this.workspacePath);
     // 角色与 Skill 是受信配置，不能放在用户和模型可写的工作区里。
     if (inside(this.workspacePath, this.roleFile)) throw new Error("角色文件不能放在工作区里。");
-    this.role = loadRole(this.roleFile);
+    const roleBody = readSource(this.roleFile);
+    this.role = loadRole(this.roleFile, roleBody);
     if (ontology) {
       const problems = roleProblems(this.role);
       if (problems.length) throw new Error(`角色文件未通过本体检查：${problems.join("；")}`);
@@ -155,23 +163,24 @@ export class AgentDefinition {
       if (packaged) trustedFile(skillPath, directory, this.agentBoundary, this.agentRealDirectory);
       const info = fs.lstatSync(skillPath);
       if (!info.isFile() || info.isSymbolicLink() || info.size > 128 * 1024) throw new Error(`Skill 文件无效：${skill.id}`);
+      const skillRealPath = fs.realpathSync(skillPath), skillBody = readSource(skillRealPath);
       if (ontology) {
-        const problems = skillProblems(fs.readFileSync(skillPath, "utf8"));
+        const problems = skillProblems(skillBody.toString('utf8'));
         if (problems.length) throw new Error(`Skill ${skill.id} 未通过反空壳检查：${problems.join("；")}`);
       }
       if (!packaged) {
-        this.skills.push({ id: skill.id, scope: skill.scope, path: fs.realpathSync(skillPath), required: skill.required, version: digest(fs.readFileSync(skillPath)) });
+        this.skills.push({ id: skill.id, scope: skill.scope, path: skillRealPath, required: skill.required, version: digest(skillBody) });
         continue;
       }
-      const source = path.dirname(fs.realpathSync(skillPath)), files = skillFiles(source);
-      this.skills.push({ id: skill.id, scope: skill.scope, path: fs.realpathSync(skillPath), source, files, required: skill.required, version: skillDigest(source, files) });
+      const source = path.dirname(skillRealPath), files = skillFiles(source, sourceDirectories);
+      for (const name of files) readSource(path.join(source, name));
+      this.skills.push({ id: skill.id, scope: skill.scope, path: skillRealPath, source, files, required: skill.required, version: skillDigest(source, files, sourceContents) });
     }
     if (agent.workflows && !packaged) throw new Error("workflows 需要 schemaVersion 1.2 或 1.3。");
     this.workflows = defineWorkflows(agent, { writable: [this.outputs.directory, ...this.sources.filter(source => source.actions.includes("create")).map(source => source.locator)],
       ...(pathPrefix ? { scope: target => `${pathPrefix}/${target}` } : {}) });
-    this.expected = this.sourceHash();
-    this.sourceStamps = new FileStamps([this.file, this.roleFile, ...this.skills.flatMap(skill => skill.source
-      ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source), this.agentAncestors);
+    this.expected = digest([this.raw, roleBody.toString('utf8'), ...this.skills.map(skill => skill.version)]);
+    this.sourceStamps = new FileStamps(sourceContents, sourceDirectories, this.agentAncestors);
     // 模型需要知道有哪些 workflow 才能提议；它们的额外授权只在用户确认后的任务里生效。
     const workflows = this.workflows.list().filter(item => item.id !== "chat")
       .map(({ id, label, params, steps }) => ({ id, label, params: params ? Object.keys(params.properties) : [], steps: steps ? steps.length : 1 }));
@@ -186,18 +195,7 @@ export class AgentDefinition {
   }
   assertCurrent() {
     try {
-      if (!this.revoked && !this.sourceStamps.unchanged()) {
-        const directory = path.dirname(this.file);
-        trustedFile(this.file, directory, this.agentBoundary, this.agentRealDirectory);
-        trustedFile(this.roleFile, directory, this.agentBoundary, this.agentRealDirectory);
-        for (const skill of this.skills) {
-          if (skill.source) trustedFile(skill.path, directory, this.agentBoundary, this.agentRealDirectory);
-          else if (fs.lstatSync(skill.path).isSymbolicLink()) throw new Error('Skill 文件不能是符号链接。');
-        }
-        if (this.sourceHash() !== this.expected) this.revoked = true;
-        else this.sourceStamps.refresh([this.file, this.roleFile, ...this.skills.flatMap(skill => skill.source
-          ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source));
-      }
+      if (!this.revoked && !this.sourceStamps.unchanged()) this.revoked = true;
     } catch { this.revoked = true; }
     if (this.revoked) {
       const error = new AppError("Agent 定义、角色或 Skill 已变更；后续调用已停止，请受控重启服务后新建会话。", 409, "AGENT_CHANGED");

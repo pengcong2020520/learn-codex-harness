@@ -1,32 +1,25 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 const fields = ['dev', 'ino', 'mode', 'nlink', 'size', 'birthtimeNs', 'mtimeNs', 'ctimeNs'];
 const identityFields = ['dev', 'ino', 'mode', 'birthtimeNs'];
-const signature = (file, identityOnly = false) => {
-  const stat = fs.lstatSync(file, { bigint: true });
+const signatureFromStat = (stat, identityOnly = false) => {
   if (stat.isSymbolicLink()) throw new Error('受信路径不能使用符号链接。');
   return (identityOnly ? identityFields : fields).map(field => String(stat[field])).join(':');
 };
+const signature = (file, identityOnly = false) => signatureFromStat(fs.lstatSync(file, { bigint: true }), identityOnly);
 const contentHash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const bufferHash = body => createHash('sha256').update(body).digest('hex');
 
 // 路径元数据用于发现目录变化；文件内容每次核验，防止等长同时间戳改写漏过门禁。
 export class FileStamps {
-  constructor(files, directories = [], ancestors = []) {
+  constructor(contents, directories = new Map(), ancestors = []) {
     this.ancestors = new Set(ancestors);
-    this.refresh(files, directories);
-  }
-  refresh(files, directories = []) {
-    this.files = new Set(files);
-    const paths = new Set([...this.ancestors, ...files]);
-    const walk = directory => {
-      paths.add(directory);
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) walk(path.join(directory, entry.name));
-    };
-    for (const directory of directories) walk(directory);
-    this.stamps = new Map([...paths].map(file => [file, signature(file, this.ancestors.has(file))]));
-    this.digests = new Map([...this.files].map(file => [file, contentHash(file)]));
+    // 基线摘要只取版本和解析实际使用过的字节；目录状态取同一次发现遍历。
+    this.stamps = new Map([...this.ancestors].map(file => [file, signature(file, true)]));
+    for (const [directory, stat] of directories) this.stamps.set(directory, signatureFromStat(stat));
+    for (const file of contents.keys()) this.stamps.set(file, signature(file));
+    this.digests = new Map([...contents].map(([file, body]) => [file, bufferHash(body)]));
   }
   unchanged() {
     try {
