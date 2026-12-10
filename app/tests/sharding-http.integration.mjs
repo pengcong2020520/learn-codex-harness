@@ -84,4 +84,6 @@ test('真实分片 HTTP：非主节点校验预览令牌后按用户转发，主
   // 有效、无效预览均使用入口节点的来源限额，不能借转发绕过。
   nodes[0].http.limits.rateLimit = 2;
   assert.equal((await fetch(nodes[0].address + preview.url)).status, 429);
+  nodes[0].http.limits.request = async () => { throw Object.assign(new Error('请求过于频繁。'), { status: 429, code: 'RATE_LIMITED' }); };
+  assert.equal((await fetch(nodes[0].address + preview.url)).status, 429, '入口必须等待 Redis 异步限流结果');
 });

@@ -7,7 +7,7 @@ import { assertAllowedOrigin } from "../config/origins.mjs";
 import { logFailure } from '../data/diagnostics.mjs';
 import { shardUser } from '../sharding/fence.mjs';
 import { hubRoute } from '../hub/routes.mjs';
-import { RequestLimits, rateChecked, createReadiness, revision } from "../deployment/index.mjs";
+import { RequestLimits, rateChecked, createReadiness, revision, clientAddress } from "../deployment/index.mjs";
 import { createServer } from "node:http";
 import { runIdentity } from "../accounts/context.mjs";
 import { AppError } from "../../../shared/errors.mjs";
@@ -35,7 +35,7 @@ async function readBody(request) {
 // agentRegistry：多 Agent 时按 ?agent=、会话记录或默认 Agent 选择本次请求的运行环境；单 Agent 行为不变。
 const THREAD_BODY_ROUTES = new Set(['POST /sessions/resume', 'POST /messages', 'POST /tasks/confirm', 'POST /tasks/revise', 'POST /tasks/retry', 'POST /tasks/cancel', 'POST /queue/continue', 'POST /memory/contribution']);
 export function createHttpService({ config, uiAgent = config.agent, agentRegistry = null, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, permissionHub, usage = sessions.usage, readiness, log = console.error }) {
-  const limits = new RequestLimits(config.deployment);
+  const limits = new RequestLimits({ ...config.deployment, client: data?.queue?.commands, namespace: data?.scope?.instanceId });
   const ready = readiness || createReadiness({ config, data, messages, tools });
   const version = revision(config.root);
   const streams = new Set();
@@ -87,9 +87,9 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
         return json(result.status === 'ready' ? 200 : 503, result);
       }
       config.generation?.assert();
-      const source = request.socket?.remoteAddress || 'unknown';
+      const source = clientAddress(request, config.trustedProxies);
       if (request.method === 'POST' && pathname === '/auth/login') {
-        limits.request(null, source);
+        await limits.request(null, source);
         const result = await accounts.login(await readBody(request), source, request.headers.origin ? "Web" : "CLI");
         // 令牌只交付给登录者；不要把认证响应交给日志脱敏器或日志输出。
         response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
@@ -99,13 +99,13 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       const preview = request.method === 'GET' && pathname.startsWith('/preview/');
       let claim;
       if (preview) {
-        if (!request[rateChecked]) limits.request(null, source);
+        if (!request[rateChecked]) await limits.request(null, source);
         claim = verifyPreview(config.previewSecret, pathname.slice('/preview/'.length));
       }
       let identity;
       try { identity = preview ? { userId: claim.userId } : await accounts.authenticate(request.headers.authorization); }
-      catch (error) { limits.request(null, source); throw error; }
-      if (!preview && !request[rateChecked]) limits.request(identity.userId, source);
+      catch (error) { await limits.request(null, source); throw error; }
+      if (!preview && !request[rateChecked]) await limits.request(identity.userId, source);
       // 请求体只能读一次；多 Agent 选运行环境时可能先读出会话 id，路由处理复用同一结果。
       let parsed;
       const readJson = () => parsed ||= readBody(request);

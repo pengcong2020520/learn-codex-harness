@@ -230,3 +230,17 @@ test('1.3 角色立场变化使既有版本失效', t => {
   fs.writeFileSync(role, changed);
   assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
 });
+test('Skill 正文和新增参考文件改动立即撤销，未变时不反复计算完整摘要', t => {
+  const file = copyPackage(t), agent = new AgentDefinition(appRoot, file);
+  let hashes = 0;
+  const original = agent.sourceHash.bind(agent);
+  agent.sourceHash = () => { hashes++; return original(); };
+  agent.assertCurrent(); agent.assertCurrent(); assert.equal(hashes, 0);
+  fs.appendFileSync(agent.skills[0].path, '\n新增规程');
+  assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
+  const another = new AgentDefinition(appRoot, file);
+  const references = path.join(path.dirname(another.skills[0].path), 'references');
+  fs.mkdirSync(references, { recursive: true });
+  fs.writeFileSync(path.join(references, 'new.md'), '新增');
+  assert.throws(() => another.assertCurrent(), error => error.code === 'AGENT_CHANGED');
+});

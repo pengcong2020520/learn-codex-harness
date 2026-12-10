@@ -26,6 +26,16 @@ test('queue: 跨会话全局最多两轮；乱序唤醒仍按持久顺序排队�
   assert.equal(r.messages.job('job2').status, 'unconfirmed');
   assert.equal(r.messages.job('job3').status, 'queued');
 });
+test('queue: 配置三轮时真实启动三轮，第四轮仍排队', async t => {
+  const r = await rig(t);
+  r.config.deployment.maxConcurrentTurns = 3;
+  const sessions = [r.session, await r.sessions.create(), await r.sessions.create(), await r.sessions.create()];
+  r.messages.queue = { close: async () => {} };
+  for (let i = 0; i < 4; i++) await r.submit(`message ${i}`, `triple${i}`, 'enqueue', null, sessions[i].id);
+  r.messages.schedule(sessions[3].id);
+  await until(() => r.rpc.calls.filter(call => call.method === 'turn/start').length === 3);
+  assert.equal(r.messages.job('triple3').status, 'queued');
+});
 test('queue: 真实仓储的全局 200 与单会话 100 门禁使用事务锁，错误码 QUEUE_FULL', async () => {
   const calls = []; let n = 200, local = 0;
   const client = { query: async (sql, args) => { calls.push({ sql, args }); return { rows: [{ n, local }] }; } };

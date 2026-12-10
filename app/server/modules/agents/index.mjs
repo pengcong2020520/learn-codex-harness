@@ -14,6 +14,7 @@ import { roleProblems, skillProblems } from "./ontology.mjs";
 import { defineWorkflows, describe } from "../workflows/index.mjs";
 import { readJson, writeJson } from "../storage/index.mjs";
 import { AppError } from "../../../shared/errors.mjs";
+import { FileStamps } from '../data/file-stamps.mjs';
 
 export { digest } from "./contracts.mjs";
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
@@ -160,6 +161,8 @@ export class AgentDefinition {
     this.workflows = defineWorkflows(agent, { writable: [this.outputs.directory, ...this.sources.filter(source => source.actions.includes("create")).map(source => source.locator)],
       ...(pathPrefix ? { scope: target => `${pathPrefix}/${target}` } : {}) });
     this.expected = this.sourceHash();
+    this.sourceStamps = new FileStamps([this.file, this.roleFile, ...this.skills.flatMap(skill => skill.source
+      ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source));
     // 模型需要知道有哪些 workflow 才能提议；它们的额外授权只在用户确认后的任务里生效。
     const workflows = this.workflows.list().filter(item => item.id !== "chat")
       .map(({ id, label, params, steps }) => ({ id, label, params: params ? Object.keys(params.properties) : [], steps: steps ? steps.length : 1 }));
@@ -169,11 +172,23 @@ export class AgentDefinition {
     freeze(this.sources); freeze(this.skills);
   }
   sourceHash() {
-    return digest([JSON.parse(fs.readFileSync(this.file, "utf8")), fs.readFileSync(this.roleFile, "utf8"),
+    return digest([fs.readFileSync(this.file, "utf8"), fs.readFileSync(this.roleFile, "utf8"),
       ...this.skills.map(skill => skill.source ? skillDigest(skill.source, skillFiles(skill.source)) : digest(fs.readFileSync(skill.path)))]);
   }
   assertCurrent() {
-    try { if (this.sourceHash() !== this.expected) this.revoked = true; } catch { this.revoked = true; }
+    try {
+      if (!this.revoked && !this.sourceStamps.unchanged()) {
+        const directory = path.dirname(this.file);
+        trustedFile(this.file, directory); trustedFile(this.roleFile, directory);
+        for (const skill of this.skills) {
+          if (skill.source) trustedFile(skill.path, directory);
+          else if (fs.lstatSync(skill.path).isSymbolicLink()) throw new Error('Skill 文件不能是符号链接。');
+        }
+        if (this.sourceHash() !== this.expected) this.revoked = true;
+        else this.sourceStamps.refresh([this.file, this.roleFile, ...this.skills.flatMap(skill => skill.source
+          ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source));
+      }
+    } catch { this.revoked = true; }
     if (this.revoked) {
       const error = new AppError("Agent 定义、角色或 Skill 已变更；后续调用已停止，请受控重启服务后新建会话。", 409, "AGENT_CHANGED");
       this.revocation.abort(error); throw error;

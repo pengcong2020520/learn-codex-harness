@@ -268,9 +268,11 @@ export class SessionService extends EventEmitter {
       const context = this.turnUsage.get(turn);
       const selected = context?.model || session.model || this.config.launch.model || "unknown";
       const model = selected.includes("/") ? selected : `direct/${selected}`;
-      // 同步排入写入链，预算会等待它；写入失败停止派发，不能静默漏账。
+      // 同步排入写入链；写入失败由预算门禁暂时阻断派发，健康写入后再唤醒队列。
       try {
-        void this.usage.recordChat(params, { model, taskId: context?.taskId || null }).catch(error => this.emit("usageError", error));
+        void this.usage.recordChat(params, { model, taskId: context?.taskId || null })
+          .then(() => { if (!this.usage.usageError) this.emit("usageRecovered"); })
+          .catch(error => this.emit("usageError", error));
       } catch (error) { this.emit("usageError", error); }
       return;
     }

@@ -18,6 +18,8 @@ Docker 与 Compose 可用时跳过安装；否则使用 apt 仓库、`/etc/apt/k
 
 `deploy/Caddyfile.edge` 从环境读取域名，反向代理到 `caddy:80`，保留 Host，`flush_interval -1` 让 SSE 及时发送，不启用请求体或 Authorization 日志。证书与配置分别保存在 `edge-data`、`edge-config` 命名卷。生产环境 `AGENT_TLS` 留空，Caddy 自动申请公网证书；`AGENT_TLS=internal` 只用于 CI 内部 CA 验收。
 
+节点只在连接来源属于 `AGENT_TRUSTED_PROXIES` 时读取 `X-Real-IP` 或从右向左读取 `X-Forwarded-For`；直接运行服务时该变量默认为空。Compose 给节点传入 Docker 私网 `172.16.0.0/12`，内部 Caddy 覆写 `X-Real-IP`，并仅接受该网段上一跳的转发链。自定义 Docker 网络或外置代理时，按实际代理地址在 `.env` 中填写逗号分隔的 IP/CIDR；若改动内部 Caddy 的上一跳网段，还须同步调整 `deploy/Caddyfile` 的 `trusted_proxies`，然后重建服务。不要把可直连代理的客户端网段加入信任列表。请求限流和登录尝试在 Redis 可用时跨节点共用滑动窗口，Redis 失联时退回每节点有上限的本机表。
+
 向导把 `https` 加入 `COMPOSE_PROFILES`，保留其他 profile 并去重。Compose 默认从工作目录 `.env` 读取该变量，逗号分隔多个 profile；shell 同名变量优先，使用时应避免意外覆盖。依据：[Compose 预定义环境变量](https://docs.docker.com/compose/how-tos/environment-variables/envvars/) 与 [插值优先级](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)。开机自启脚本通过 `docker compose config --services` 获取实际启用服务，需要时启动 `edge`，仍以内部 Caddy 的 `/ready` 判定应用就绪。
 
 `check` 属于 `tools` profile，显式执行 `docker compose run --rm check` 即可运行。它在 `CONTAINER_APP_DIR` 工作目录使用镜像内的代码和依赖，把宿主项目只读挂载到独立的 `/project`，支持宿主没有 Node.js 与依赖的部署。命令 `node scripts/production-check.mjs --root /project` 从该目录读取 `.env`、Agent 配置、`config/models.json` 和 `backups/`；`--root` 默认是项目根。部署目录检查在容器内比较 `.env` 的 `CONTAINER_APP_DIR` 与通过 `${PWD:-/nonexistent}` 传入的 `HOST_APP_DIR`，宿主模式仍与项目根比较。容器禁用网络、根文件系统只读，以 `0:1000` 运行，仅保留 `DAC_READ_SEARCH` 读取不同属主的 0600 配置和备份。

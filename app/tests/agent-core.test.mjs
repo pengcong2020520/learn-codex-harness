@@ -113,6 +113,33 @@ test("工具目录撤销立即约束旧快照，不等待活动 turn 结束", as
   assert.ok(!registry.specs.some(tool => tool.name === "read_file"));
   assert.equal((await registry.call({ tool: "read_file", arguments: { path: "inputs/source.md" } })).success, false);
 });
+test('Agent 与工具热路径复用文件摘要；定义、角色、工具配置和实现改动立即拒绝', async t => {
+  for (const relative of ['agents/writing/agent.json', 'agents/writing/role.md']) await t.test(relative, async inner => {
+    const { root, agent } = await assemble(inner);
+    let hashes = 0;
+    const sourceHash = agent.sourceHash.bind(agent);
+    agent.sourceHash = () => { hashes++; return sourceHash(); };
+    agent.assertCurrent(); agent.assertCurrent();
+    assert.equal(hashes, 0);
+    fs.appendFileSync(path.join(root, relative), '\n ');
+    assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
+    assert.equal(hashes, 1);
+  });
+  for (const relative of ['config/tools/files.json', 'server/modules/tools/files.mjs']) await t.test(relative, async inner => {
+    const { root, registry } = await assemble(inner);
+    const original = fs.readFileSync;
+    let reads = 0;
+    fs.readFileSync = function (...args) {
+      if (String(args[0]).startsWith(path.join(root, 'config/tools')) || String(args[0]).startsWith(path.join(root, 'server/modules/tools'))) reads++;
+      return original.apply(this, args);
+    };
+    try { registry.specs; registry.specs; assert.equal(reads, 0); }
+    finally { fs.readFileSync = original; }
+    fs.appendFileSync(path.join(root, relative), '\n ');
+    assert.deepEqual(registry.specs, []);
+    assert.equal((await registry.call({ tool: 'list_files', arguments: {} })).success, false);
+  });
+});
 
 test("描述符不复制正文或密钥；无绑定的旧会话和不兼容版本明确拒绝", async t => {
   const { agent, root } = await assemble(t);

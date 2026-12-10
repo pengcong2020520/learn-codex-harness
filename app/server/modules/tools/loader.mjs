@@ -6,6 +6,7 @@ import Ajv from "ajv";
 import { toolContract } from "../agents/contracts.mjs";
 import { AgentDefinition } from "../agents/index.mjs";
 import { createFileTools } from "../data/files.mjs";
+import { FileStamps } from '../data/file-stamps.mjs';
 
 // 配置和实现都是部署者信任的代码，不从 workspace、网页或模型输出加载。
 export function readToolSources(root) {
@@ -36,13 +37,24 @@ export async function createToolService(root, { source = readToolSources(root), 
   const fileService = files || createFileTools(root, { workspaceDir: workspaceDir || policy.workspacePath, sources: policy.sources, outputs: policy.outputs });
   const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
   const entries = new Map(), groups = [];
+  const toolStamps = new FileStamps([...source.files.keys()].map(file => path.join(root, file)),
+    [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')]);
+  let currentVersion = source.version, currentFiles = source.files;
   // 接受工具删除/禁用后立即收紧旧快照，回滚实现不会恢复已经撤销的入口。
   const currentNames = () => {
     if (!agent) return null;
     agent.assertCurrent();
+    if (!toolStamps.unchanged()) {
+      try {
+        const current = readToolSources(root);
+        currentVersion = current.version; currentFiles = current.files;
+        toolStamps.refresh([...current.files.keys()].map(file => path.join(root, file)),
+          [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')]);
+      } catch { currentVersion = null; }
+    }
     const names = new Set();
-    const current = readToolSources(root);
-    for (const [file, body] of current.files) {
+    if (currentVersion !== source.version) return names;
+    for (const [file, body] of currentFiles) {
       if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;
       const config = JSON.parse(body);
       if (config.enabled === false) continue;

@@ -220,6 +220,35 @@ test('数据库写入排队，预算等待落库；失败不允许继续按空�
   await assert.rejects(broken.record({ source: 'chat', model: 'example/chat' }), /写入失败/);
   await assert.rejects(broken.budgetStatus(), /写入失败/);
 });
+test('用量写入瞬断只拒绝当前操作，后续成功写入恢复预算；会话累计缓存有上限', async () => {
+  let fail = true;
+  const usage = ledger({ pool: { async query(sql) {
+    if (sql.startsWith('INSERT') && fail) { fail = false; throw new Error('暂时不可用'); }
+    return { rows: [] };
+  } }, scope: { instanceId: 'instance', ownerId: 'owner' }, maxThreadTotals: 3 });
+  await assert.rejects(usage.record({ source: 'chat', model: 'example/chat' }), /暂时不可用/);
+  await assert.rejects(usage.budgetStatus(), /暂时不可用/);
+  await usage.record({ source: 'chat', model: 'example/chat' });
+  assert.equal(usage.usageError, null);
+  await usage.budgetStatus();
+  for (let i = 0; i < 10; i++) await usage.recordChat({ threadId: `thread-${i}`, turnId: `turn-${i}`, tokenUsage: tokens(i + 1) }, { model: 'example/chat' });
+  assert.equal(usage.threadTotals.size, 3);
+  assert.deepEqual([...usage.threadTotals.keys()], ['thread-7', 'thread-8', 'thread-9']);
+});
+test('用量瞬断期间任务保持排队，健康写入后重新派发而不关闭执行服务', async t => {
+  const r = await rig(t), usage = r.sessions.usage;
+  const error = new Error('暂时不可用');
+  usage.usageError = error;
+  r.sessions.emit('usageError', error);
+  await r.submit('继续工作', 'usage-recovery');
+  await until(() => r.messages.job('usage-recovery').status === 'queued');
+  assert.equal(r.messages.failure, null);
+  assert.equal((await r.messages.snapshot(r.session.id)).budget.exceeded, true);
+  await usage.record({ source: 'chat', model: 'example/chat' });
+  r.sessions.emit('usageRecovered');
+  await until(() => r.messages.job('usage-recovery').status === 'running');
+  assert.equal(r.messages.failure, null);
+});
 
 
 test('月额度在下月恢复；补价格不改历史估算，切币种不混加旧币种金额', async () => {

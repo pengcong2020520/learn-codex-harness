@@ -39,7 +39,10 @@ export class MessageService {
       void this.fail(error);
     };
     sessions.on("turnCompleted", this.onCompleted);
-    sessions.on("usageError", this.onFatal);
+    this.onUsageError = error => { this.usageError = error; };
+    this.onUsageRecovered = () => { if (this.usageError) { this.usageError = null; this.schedule(); } };
+    sessions.on("usageError", this.onUsageError);
+    sessions.on("usageRecovered", this.onUsageRecovered);
     rpc.on("fatal", this.onFatal);
   }
   async open() {
@@ -473,14 +476,16 @@ export class MessageService {
     const running = new Set((await (this.store.allPending?.() || this.store.list(null, { history: false })))
       .filter(item => executing.includes(item.status)).map(item => item.threadId));
     for (const [id, session] of this.sessions.sessions) if (session.activeTurnId) running.add(id);
-    const maxConcurrentTurns = Math.min(2, this.config.deployment?.maxConcurrentTurns ?? 2);
+    const maxConcurrentTurns = this.config.deployment?.maxConcurrentTurns ?? 2;
     if (running.size >= maxConcurrentTurns) return;
     const ownedRunning = new Set((await (this.store.allPending?.() || this.store.list(null, { history: false })))
       .filter(item => item.userId === job.userId && executing.includes(item.status)).map(item => item.threadId));
     for (const [id, session] of this.sessions.sessions) if (session.ownerId === job.userId && session.activeTurnId) ownedRunning.add(id);
     const entitlement = await this.permissionHub?.plan(job.userId, ownedRunning.size);
     if (entitlement?.concurrencyBlocked) return;
-    const legacyBudget = await this.usage?.budgetStatus();
+    let legacyBudget;
+    try { legacyBudget = await this.usage?.budgetStatus(); }
+    catch (error) { if (error === this.usage?.usageError) return; throw error; }
     const budget = entitlement?.exceeded ? entitlement : legacyBudget;
     if (budget?.exceeded) {
       this.retryBudget(threadId, budget);
@@ -745,6 +750,7 @@ export class MessageService {
   }
   async wake(threadId) {
     await this.store.wake(threadId);
+    this.queue?.wake?.();
     if (!this.queue) this.schedule(threadId);
   }
   async continue(threadId) {
@@ -807,10 +813,16 @@ export class MessageService {
       ...all.filter((j) => terminal.includes(j.status)).slice(-20),
     ];
     if (checkAccess) for (const job of ordered) this.checkWorkflowAccess(job.workflow);
+    let budget;
+    try { budget = await this.usage?.budgetStatus(); }
+    catch (error) {
+      if (error !== this.usage?.usageError) throw error;
+      budget = { exceeded: true, reason: '用量账本暂时不可用，待健康写入后恢复派发。', resetsAt: null };
+    }
     return {
       threadId,
       paused: await this.store.paused(threadId),
-      budget: await this.usage?.budgetStatus() || { exceeded: false, reason: null, resetsAt: null },
+      budget: budget || { exceeded: false, reason: null, resetsAt: null },
       jobs: ordered.map((j) => this.publicJob(j)),
     };
   }
@@ -827,7 +839,8 @@ export class MessageService {
     for (const timer of this.budgetTimers.values()) clearTimeout(timer);
     this.budgetTimers.clear();
     this.sessions.off("turnCompleted", this.onCompleted);
-    this.sessions.off("usageError", this.onFatal);
+    this.sessions.off("usageError", this.onUsageError);
+    this.sessions.off("usageRecovered", this.onUsageRecovered);
     this.rpc.off("fatal", this.onFatal);
     await Promise.allSettled([...this.locks.values()]);
     await this.drain;

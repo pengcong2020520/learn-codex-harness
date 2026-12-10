@@ -1,3 +1,11 @@
+{
+    servers {
+        # HTTPS edge 与本机入口共用此代理；只接受 Docker 私网内上一跳追加的转发链。
+        trusted_proxies static 172.16.0.0/12
+        trusted_proxies_strict
+    }
+}
+
 :80 {
     # / 与 /app/* 由下方统一反向代理交给节点，按当前 Agent 选择入口。
     redir /ui /ui/ 302
@@ -13,6 +21,7 @@
     handle {
         respond /health 200
         reverse_proxy {$AGENT_UPSTREAMS:node-a:4340} {
+            header_up X-Real-IP {remote_host}
             health_uri /ready
             health_status 200
             health_interval 1s

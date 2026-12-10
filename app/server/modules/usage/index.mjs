@@ -1,6 +1,7 @@
 import { businessQuery } from '../data/write.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 import { budgetConfig } from './config.mjs';
+import { createHash } from 'node:crypto';
 
 const formatters = new Map();
 export function dayKey(time, timezone) {
@@ -38,13 +39,15 @@ function add(target, row) {
 }
 
 export class UsageService {
-  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now } = {}) {
+  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now, maxThreadTotals = 10000 } = {}) {
     Object.assign(this, { pool, scope, registry, budget, now });
     this.storage = pool ? 'postgres' : 'memory';
     this.currency = registry?.currency || 'CNY';
     this.rows = [];
     this.pending = Promise.resolve();
     this.threadTotals = new Map();
+    this.maxThreadTotals = maxThreadTotals;
+    this.usageError = null;
   }
   record({ source, model, threadId = null, turnId = null, taskId = null, inputTokens = 0, cachedInputTokens = 0,
     outputTokens = 0, reasoningOutputTokens = 0, totalTokens = inputTokens + outputTokens, units = null, eventKey = null, createdAt = this.now() }) {
@@ -60,9 +63,9 @@ export class UsageService {
       + outputTokens * (pricing.output || 0)) / 1e6 + (units || 0) * (unitPrice || 0) : null;
     const row = { source, model, threadId, turnId, taskId, createdAt, inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units,
       currency: this.currency, estimatedCost: cost, requests: 1, unpricedRequests: cost === null ? 1 : 0 };
-    // 失败保持在链上，后续预算读取也失败，不能带着不完整账本继续派发。
+    // 当前写入的错误交给调用方；队列尾恢复，以便后续健康写入解除暂时的预算阻断。
     const ownerId = this.pool ? this.scope.ownerId : null;
-    this.pending = this.pending.then(async () => {
+    const next = this.pending.then(async () => {
       if (!this.pool) {
         if (!eventKey || !this.rows.some(item => item.eventKey === eventKey)) this.rows.push({ ...row, eventKey });
         return;
@@ -72,17 +75,22 @@ export class UsageService {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(instance_id,owner_id,event_key) DO NOTHING`,
       [this.scope.instanceId, ownerId, new Date(createdAt), threadId, turnId, taskId, source, model,
         inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units, this.currency, cost, eventKey]);
-    });
-    return this.pending;
+    }).then(() => { this.usageError = null; }, error => { this.usageError = error; throw error; });
+    this.pending = next.catch(() => {});
+    return next;
   }
   recordChat({ threadId, turnId, tokenUsage }, context) {
     const total = tokenUsage.total.totalTokens;
     if (this.threadTotals.has(threadId) && total <= this.threadTotals.get(threadId)) return this.pending;
+    this.threadTotals.delete(threadId);
     this.threadTotals.set(threadId, total);
-    return this.record({ ...context, ...tokenUsage.last, threadId, turnId, source: 'chat' });
+    while (this.threadTotals.size > this.maxThreadTotals) this.threadTotals.delete(this.threadTotals.keys().next().value);
+    const eventKey = `chat:${createHash('sha256').update(`${threadId}:${total}`).digest('hex')}`;
+    return this.record({ ...context, ...tokenUsage.last, threadId, turnId, source: 'chat', eventKey });
   }
   async grouped(start, end) {
     await this.pending;
+    if (this.usageError) throw this.usageError;
     if (!this.pool) return this.rows.filter(row => row.createdAt >= start && row.createdAt < end)
       .map(row => ({ ...row, day: dayKey(row.createdAt, this.budget.timezone), estimatedCost: row.estimatedCost || 0 }));
     return (await businessQuery(this.pool, `SELECT model,source,currency,to_char(created_at AT TIME ZONE $5,'YYYY-MM-DD') AS day,

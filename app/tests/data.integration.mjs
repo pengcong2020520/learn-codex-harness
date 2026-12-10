@@ -14,6 +14,9 @@ import { MessageService } from "../server/modules/messages/index.mjs";
 import { PostgresJobs } from "../server/modules/data/jobs.mjs";
 import { Resources } from "../server/modules/data/resources.mjs";
 import { RedisQueue } from "../server/modules/data/queue.mjs";
+import { RedisGuard } from '../server/modules/data/redis-guard.mjs';
+import { RequestLimits } from '../server/modules/deployment/index.mjs';
+import { LoginLimits } from '../server/modules/accounts/limits.mjs';
 import { createFileTools } from "../server/modules/data/files.mjs";
 import { requestScope, runOwner } from "../server/modules/accounts/context.mjs";
 import { createUserFileTools } from "../server/modules/accounts/workspace.mjs";
@@ -75,6 +78,36 @@ const job = (id = "a") => ({
   targetTurnId: null,
   agentHash: "v1",
   createdAt: Date.now(),
+});
+test('真实 Redis：跨实例滑动限流、登录预占、幂等键和 JSON 缓存共享', async t => {
+  const root = tempRoot(t), queue = new RedisQueue(redisUrl, randomUUID(), null);
+  await queue.open(); cleanup(root, () => queue.close());
+  let now = 1000;
+  const namespace = randomUUID();
+  const one = new RedisGuard({ client: queue.commands, namespace, now: () => now });
+  const two = new RedisGuard({ client: queue.commands, namespace, now: () => now });
+  const item = [{ key: 'same-peer', limit: 2 }];
+  assert.equal((await one.checkLimit(item, 60000)).allowed, true);
+  assert.equal((await two.checkLimit(item, 60000)).allowed, true);
+  assert.deepEqual({ ...(await one.checkLimit(item, 60000)), release: undefined }, { allowed: false, retryAfterMs: 60000, release: undefined });
+  const request = new RequestLimits({ client: queue.commands, namespace, rateLimit: 1, now: () => now });
+  await request.request(null, 'first');
+  await assert.rejects(request.request(null, 'first'), error => error.status === 429);
+  await request.request(null, 'second');
+  const login = new LoginLimits({ client: queue.commands, namespace, now: () => now });
+  const finish = [];
+  for (let i = 0; i < 5; i++) finish.push(await login.begin('alice', 'first'));
+  await assert.rejects(login.begin('alice', 'first'), error => error.status === 429);
+  await finish[0](true);
+  assert.equal(typeof await login.begin('alice', 'first'), 'function');
+  const release = await one.acquireIdempotencyKey('task', 1000);
+  assert.equal(await two.acquireIdempotencyKey('task', 1000), null);
+  await release();
+  assert.equal(typeof await two.acquireIdempotencyKey('task', 1000), 'function');
+  await one.setJson('item', { value: 2 }, 1000);
+  assert.deepEqual(await two.getJson('item'), { value: 2 });
+  now += 60000;
+  assert.equal((await one.checkLimit(item, 60000)).allowed, true);
 });
 test("真实 PG：迁移幂等、事务回滚、归属约束、单实例执行器锁", async (t) => {
   const r = await setup(t);

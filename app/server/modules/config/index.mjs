@@ -4,6 +4,7 @@ import { allowedOrigins } from "./origins.mjs";
 import { clusterNodes } from "./cluster.mjs";
 import { replicationRateLimit } from "../replication/transport.mjs";
 import { deploymentConfig } from "../deployment/index.mjs";
+import { trustedProxies } from "../deployment/proxy.mjs";
 import { budgetConfig } from "../usage/config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -137,5 +138,5 @@ export function loadServerConfig(root = PROJECT_ROOT, inherited = process.env) {
     const { productionNodeInputs } = await import('../deployment/production-inputs.mjs');
     return checkProduction(productionNodeInputs({ root, env: environment, registry, now: Date.now() }));
   };
-  return { productionReadiness, previewSecret: environment.AGENT_PREVIEW_SECRET, allowedOrigins: origins, clusterNodes: nodes, replicationRateLimit: rateLimit, authMemorySetting: environment.AGENT_MEMORY_ENABLED, deployment: deploymentConfig(environment), root, agentFile: multiAgent ? selectDefaultAgentFile(root) : selectAgentFile(root, environment.AGENT_DEFINITION), multiAgent, port, host, turnTimeoutMs, launch, memory, data, rag, registry, budget, media: { endpoint: gatewayEndpoint(environment) } };
+  return { productionReadiness, previewSecret: environment.AGENT_PREVIEW_SECRET, allowedOrigins: origins, trustedProxies: trustedProxies(environment.AGENT_TRUSTED_PROXIES), clusterNodes: nodes, replicationRateLimit: rateLimit, authMemorySetting: environment.AGENT_MEMORY_ENABLED, deployment: deploymentConfig(environment), root, agentFile: multiAgent ? selectDefaultAgentFile(root) : selectAgentFile(root, environment.AGENT_DEFINITION), multiAgent, port, host, turnTimeoutMs, launch, memory, data, rag, registry, budget, media: { endpoint: gatewayEndpoint(environment) } };
 }

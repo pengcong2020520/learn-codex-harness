@@ -3,7 +3,7 @@ import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
 import { scopedPath } from "../data/paths.mjs";
 import { agentPathPrefix, validAgentId } from "../runtimes/directories.mjs";
 import { verifyPreview } from '../http/previews.mjs';
-import { rateChecked } from '../deployment/index.mjs';
+import { rateChecked, clientAddress } from '../deployment/index.mjs';
 import { assertAllowedOrigin } from "../config/origins.mjs";
 import { logFailure } from '../data/diagnostics.mjs';
 import fs from 'node:fs';
@@ -262,7 +262,7 @@ export function createShardedHandler(coordination, service, runtime, control) {
       if (pathname === '/auth/login') return service.app.http.handle(request, response);
       const preview = request.method === 'GET' && pathname.startsWith('/preview/');
       if (preview) {
-        service.app.http.limits.request(null, request.socket?.remoteAddress || 'unknown');
+        await service.app.http.limits.request(null, clientAddress(request, service.app.config?.trustedProxies));
         request[rateChecked] = true;
       }
       const identity = preview
@@ -296,13 +296,13 @@ export function createShardedHandler(coordination, service, runtime, control) {
       if (pathname.startsWith('/auth/')) return service.app.http.handle(request, response);
       let bodyLimit;
       if (request.method === 'PUT' && pathname === '/workspace/files') {
-        service.app.http.limits.request(identity.userId, request.socket?.remoteAddress || 'unknown');
+        await service.app.http.limits.request(identity.userId, clientAddress(request, service.app.config?.trustedProxies));
         request[rateChecked] = true;
         try { bodyLimit = uploadBodyLimit(new URL(request.url, 'http://localhost').searchParams.get('path')); }
         catch (error) { throw new AppError(error.message, 400); }
       }
       if (request.method === 'PUT' && pathname === '/workspace/drafts') {
-        service.app.http.limits.request(identity.userId, request.socket?.remoteAddress || 'unknown');
+        await service.app.http.limits.request(identity.userId, clientAddress(request, service.app.config?.trustedProxies));
         request[rateChecked] = true; bodyLimit = 256 * 1024;
       }
       const body = ['GET','HEAD'].includes(request.method) ? undefined : await bufferBody(request, bodyLimit);
