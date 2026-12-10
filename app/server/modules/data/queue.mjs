@@ -6,7 +6,8 @@ export const redisTimeout = (env = process.env) => boundedMs(env, "AGENT_REDIS_T
 // Redis contains only wake-up IDs. PostgreSQL owns ordering, payload and claims.
 // A lost/duplicate Redis entry is harmless: the outbox republishes until claimed.
 export class RedisQueue {
-  constructor(url, instanceId, jobs, { timeout = redisTimeout(), pollInterval = 200, maxPollInterval = pollInterval === 200 ? 2000 : pollInterval } = {}) {
+  constructor(url, instanceId, jobs, { timeout = redisTimeout(), pollInterval = 200, maxPollInterval = pollInterval === 200 ? 2000 : pollInterval,
+    wakeChannel = `agent:${instanceId}:wake` } = {}) {
     if (!url) throw new Error("缺少 REDIS_URL；不会回退为进程内生产队列。");
     this.timeout = timeout;
     this.client = createClient({
@@ -22,6 +23,7 @@ export class RedisQueue {
     });
     this.commands = this.client.withCommandOptions({ timeout });
     this.key = `agent:${instanceId}:ready`;
+    this.wakeChannel = wakeChannel;
     this.jobs = jobs;
     this.healthy = false;
     this.pollInterval = pollInterval;
@@ -47,6 +49,12 @@ export class RedisQueue {
     this.deliver = deliver;
     this.onFatal = onFatal;
     this.started = true;
+    if (this.client.isOpen) {
+      this.subscriber = this.client.duplicate();
+      this.subscriber.on('error', () => { this.healthy = false; });
+      this.subscription = this.subscriber.connect().then(() => this.subscriber.subscribe(this.wakeChannel, () => this.wake()))
+        .catch(() => { this.healthy = false; });
+    }
     void this.tick();
   }
   scheduleNext() {
@@ -55,12 +63,16 @@ export class RedisQueue {
     this.timer = setTimeout(() => { void this.tick(); }, this.nextDelay);
     this.timer.unref();
   }
-  wake() {
+  wake(threadId) {
     if (this.closed) return;
     clearTimeout(this.timer);
     this.nextDelay = this.pollInterval;
-    if (this.running) { this.wakePending = true; return; }
-    this.scheduleNext();
+    if (this.running) this.wakePending = true;
+    else if (this.started) {
+      this.timer = setTimeout(() => { void this.tick(); }, 0);
+      this.timer.unref();
+    }
+    if (threadId && this.client.isReady) return this.commands.publish(this.wakeChannel, threadId).catch(() => { this.healthy = false; });
   }
   tick() {
     if (this.closed || this.running) return this.running;
@@ -70,7 +82,7 @@ export class RedisQueue {
       .catch((error) => this.onFatal(error))
       .finally(() => {
         this.running = null;
-        if (this.wakePending) { this.wakePending = false; this.nextDelay = this.pollInterval; this.scheduleNext(); }
+        if (this.wakePending) { this.wakePending = false; this.nextDelay = this.pollInterval; this.wake(); }
         else this.scheduleNext();
       });
     return this.running;
@@ -103,7 +115,9 @@ export class RedisQueue {
     this.closed = true;
     clearTimeout(this.timer);
     // Destroy first so a disconnected command cannot indefinitely hold shutdown.
+    if (this.subscriber?.isOpen) this.subscriber.destroy();
     if (this.client.isOpen) this.client.destroy();
+    await this.subscription;
     await this.running;
   }
 }

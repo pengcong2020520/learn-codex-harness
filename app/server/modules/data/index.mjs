@@ -41,7 +41,8 @@ export async function openData(config, { onLost = () => {} } = {}) {
           "检测到旧 JSON 状态。请停服后先运行 npm run data:import 预检，再运行 npm run data:import -- --apply；原文件不会删除。",
         );
     }
-    queue = new RedisQueue(config.data?.redisUrl, scope.instanceId + (config.sharding ? ':' + config.sharding.nodeId : ''), jobs);
+    queue = new RedisQueue(config.data?.redisUrl, scope.instanceId + (config.sharding ? ':' + config.sharding.nodeId : ''), jobs,
+      { wakeChannel: `agent:${scope.instanceId}:wake` });
     await queue.open();
     return {
       pool,

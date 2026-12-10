@@ -46,6 +46,8 @@ export class UsageService {
     this.rows = [];
     this.pending = Promise.resolve();
     this.threadTotals = new Map();
+    this.chatEvents = new Map();
+    this.failedChatEvents = new Set();
     this.maxThreadTotals = maxThreadTotals;
     this.usageError = null;
   }
@@ -75,18 +77,38 @@ export class UsageService {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(instance_id,owner_id,event_key) DO NOTHING`,
       [this.scope.instanceId, ownerId, new Date(createdAt), threadId, turnId, taskId, source, model,
         inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units, this.currency, cost, eventKey]);
-    }).then(() => { this.usageError = null; }, error => { this.usageError = error; throw error; });
+    }).then(() => { if (!this.failedChatEvents.size) this.usageError = null; }, error => { this.usageError = error; throw error; });
     this.pending = next.catch(() => {});
     return next;
   }
   recordChat({ threadId, turnId, tokenUsage }, context) {
     const total = tokenUsage.total.totalTokens;
-    if (this.threadTotals.has(threadId) && total <= this.threadTotals.get(threadId)) return this.pending;
-    this.threadTotals.delete(threadId);
-    this.threadTotals.set(threadId, total);
-    while (this.threadTotals.size > this.maxThreadTotals) this.threadTotals.delete(this.threadTotals.keys().next().value);
     const eventKey = `chat:${createHash('sha256').update(`${threadId}:${total}`).digest('hex')}`;
-    return this.record({ ...context, ...tokenUsage.last, threadId, turnId, source: 'chat', eventKey });
+    const failed = [...this.failedChatEvents].map(key => this.chatEvents.get(key)).filter(event => event?.threadId === threadId);
+    let event = this.chatEvents.get(eventKey);
+    if (!event && total > (this.threadTotals.get(threadId) ?? -1)) {
+      event = { eventKey, threadId, total, input: { ...context, ...tokenUsage.last, threadId, turnId, source: 'chat', eventKey }, promise: null, failed: false };
+      this.chatEvents.set(eventKey, event);
+    }
+    const attempts = [...failed, ...(event && !failed.includes(event) ? [event] : [])].map(item => this.persistChat(item));
+    return attempts.length ? Promise.all(attempts).then(() => {}) : this.pending;
+  }
+  persistChat(event) {
+    if (event.promise) return event.promise;
+    event.promise = this.record(event.input).then(() => {
+      this.chatEvents.delete(event.eventKey);
+      this.failedChatEvents.delete(event.eventKey);
+      const previous = this.threadTotals.get(event.threadId) ?? -1;
+      this.threadTotals.delete(event.threadId);
+      this.threadTotals.set(event.threadId, Math.max(previous, event.total));
+      while (this.threadTotals.size > this.maxThreadTotals) this.threadTotals.delete(this.threadTotals.keys().next().value);
+      if (!this.failedChatEvents.size) this.usageError = null;
+    }, error => {
+      event.failed = true;
+      this.failedChatEvents.add(event.eventKey);
+      throw error;
+    }).finally(() => { event.promise = null; });
+    return event.promise;
   }
   async grouped(start, end) {
     await this.pending;

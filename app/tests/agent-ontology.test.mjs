@@ -244,3 +244,24 @@ test('Skill 正文和新增参考文件改动立即撤销，未变时不反复�
   fs.writeFileSync(path.join(references, 'new.md'), '新增');
   assert.throws(() => another.assertCurrent(), error => error.code === 'AGENT_CHANGED');
 });
+test('等长且还原 mtime 的角色篡改仍撤销 Agent', t => {
+  const file = copyPackage(t), role = path.join(path.dirname(file), 'role.md');
+  const fixed = new Date('2026-01-01T00:00:00Z');
+  fs.utimesSync(role, fixed, fixed);
+  const agent = new AgentDefinition(appRoot, file);
+  const before = fs.statSync(role, { bigint: true });
+  const original = fs.readFileSync(role, 'utf8');
+  fs.writeFileSync(role, original.replace('写作者', '编作者'));
+  fs.utimesSync(role, fixed, fixed);
+  const after = fs.statSync(role, { bigint: true });
+  assert.equal(after.size, before.size); assert.equal(after.mtimeNs, before.mtimeNs);
+  assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
+});
+test('Agent 包根目录被替换为指向原目录的符号链接时立即撤销', t => {
+  const file = copyPackage(t), directory = path.dirname(file), agent = new AgentDefinition(appRoot, file);
+  const moved = `${directory}-moved`;
+  fs.renameSync(directory, moved);
+  fs.symlinkSync(moved, directory, 'dir');
+  try { assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED'); }
+  finally { fs.rmSync(directory); fs.renameSync(moved, directory); }
+});

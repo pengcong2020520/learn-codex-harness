@@ -104,6 +104,28 @@ test('反代来源：只信任配置中的上一跳，真实 IP 必须是单个�
   assert.equal(clientAddress(req('127.0.0.1', { 'x-forwarded-for': '10.0.0.8, invalid' }), proxies), '127.0.0.1');
   for (const value of ['not-an-ip', '10.0.0.0/33', '::1/129']) assert.throws(() => trustedProxies(value), /AGENT_TRUSTED_PROXIES/);
 });
+test('Compose 仅信任固定 Caddy 地址，内网真实客户端保留且其他容器不能伪造来源', () => {
+  const compose = fs.readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8');
+  const caddy = fs.readFileSync(new URL('../deploy/Caddyfile', import.meta.url), 'utf8');
+  const edge = fs.readFileSync(new URL('../deploy/Caddyfile.edge', import.meta.url), 'utf8');
+  assert.match(compose, /AGENT_TRUSTED_PROXIES: \$\{AGENT_CADDY_PROXY_IP:-172\.29\.18\.10\}/);
+  assert.match(compose, /^  caddy:\n[\s\S]*?ipv4_address: \$\{AGENT_CADDY_PROXY_IP:-172\.29\.18\.10\}/m);
+  assert.match(compose, /^  edge:\n[\s\S]*?ipv4_address: \$\{AGENT_EDGE_PROXY_IP:-172\.29\.18\.11\}/m);
+  assert.match(caddy, /trusted_proxies static \{\$AGENT_EDGE_PROXY_IP:172\.29\.18\.11\}/);
+  assert.match(caddy, /header_up X-Real-IP \{client_ip\}/);
+  assert.match(edge, /header_up X-Real-IP \{remote_host\}/);
+  const proxies = trustedProxies('172.29.18.10');
+  const req = (remote, headers) => ({ socket: { remoteAddress: remote }, headers });
+  assert.equal(clientAddress(req('172.29.18.10', { 'x-real-ip': '172.18.1.25' }), proxies), '172.18.1.25');
+  assert.equal(clientAddress(req('172.29.18.12', { 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '198.51.100.7' }), proxies), '172.29.18.12');
+});
+test('IPv4 映射 IPv6 CIDR 按 96 位前缀转换', () => {
+  const proxies = trustedProxies('::ffff:192.0.2.0/120');
+  const req = remoteAddress => ({ socket: { remoteAddress }, headers: { 'x-real-ip': '203.0.113.8' } });
+  assert.equal(clientAddress(req('::ffff:192.0.2.7'), proxies), '203.0.113.8');
+  assert.equal(clientAddress(req('::ffff:198.51.100.7'), proxies), '198.51.100.7');
+  for (const prefix of [95, 129]) assert.throws(() => trustedProxies(`::ffff:192.0.2.0/${prefix}`), /AGENT_TRUSTED_PROXIES/);
+});
 test('本机限流表有上限，旧键清理每次最多扫描固定数量', () => {
   let now = 0;
   const limits = new RequestLimits({ now: () => now, maxEntries: 32 });

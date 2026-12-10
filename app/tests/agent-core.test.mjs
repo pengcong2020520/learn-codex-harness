@@ -140,6 +140,14 @@ test('Agent 与工具热路径复用文件摘要；定义、角色、工具配�
     assert.equal((await registry.call({ tool: 'list_files', arguments: {} })).success, false);
   });
 });
+test('Agent 包上层目录被符号链接替换也立即撤销', async t => {
+  const { root, agent } = await assemble(t);
+  const directory = path.join(root, 'agents'), moved = path.join(root, 'agents-moved');
+  fs.renameSync(directory, moved);
+  fs.symlinkSync(moved, directory, 'dir');
+  try { assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED'); }
+  finally { fs.rmSync(directory); fs.renameSync(moved, directory); }
+});
 
 test("描述符不复制正文或密钥；无绑定的旧会话和不兼容版本明确拒绝", async t => {
   const { agent, root } = await assemble(t);

@@ -158,6 +158,7 @@ export class MessageService {
         }
         throw error;
       }
+      await this.queue?.wake?.(threadId);
       await this.publish(threadId);
       if (!this.queue) this.schedule(threadId); // Test-only; production consumes Redis.
       return this.publicJob(await this.job(id));
@@ -750,7 +751,7 @@ export class MessageService {
   }
   async wake(threadId) {
     await this.store.wake(threadId);
-    this.queue?.wake?.();
+    await this.queue?.wake?.(threadId);
     if (!this.queue) this.schedule(threadId);
   }
   async continue(threadId) {

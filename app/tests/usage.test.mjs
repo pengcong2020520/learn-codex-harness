@@ -235,6 +235,27 @@ test('用量写入瞬断只拒绝当前操作，后续成功写入恢复预算�
   assert.equal(usage.threadTotals.size, 3);
   assert.deepEqual([...usage.threadTotals.keys()], ['thread-7', 'thread-8', 'thread-9']);
 });
+test('对话用量写入失败后同一通知重放原 eventKey，落库前不推进累计或解除预算阻断', async () => {
+  const keys = []; let fail = true;
+  const usage = ledger({ pool: { async query(sql, values) {
+    if (sql.startsWith('INSERT')) { keys.push(values[16]); if (fail) throw new Error('暂时不可用'); }
+    return { rows: [] };
+  } }, scope: { instanceId: 'instance', ownerId: 'owner' } });
+  const event = { threadId: 'thread-1', turnId: 'turn-1', tokenUsage: tokens(120) };
+  const context = { model: 'example/chat', taskId: 'task-1' };
+  await assert.rejects(usage.recordChat(event, context), /暂时不可用/);
+  assert.equal(usage.threadTotals.has('thread-1'), false);
+  assert.equal(keys.length, 1);
+  await assert.rejects(usage.budgetStatus(), /暂时不可用/);
+  fail = false;
+  await usage.record({ source: 'image', model: 'example/image', units: 1 });
+  await assert.rejects(usage.budgetStatus(), /暂时不可用/);
+  await usage.recordChat(event, context);
+  assert.deepEqual(keys.slice(0, 3), [keys[0], null, keys[0]]);
+  assert.equal(usage.threadTotals.get('thread-1'), 120);
+  assert.equal(usage.usageError, null);
+  await usage.budgetStatus();
+});
 test('用量瞬断期间任务保持排队，健康写入后重新派发而不关闭执行服务', async t => {
   const r = await rig(t), usage = r.sessions.usage;
   const error = new Error('暂时不可用');

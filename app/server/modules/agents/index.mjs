@@ -48,13 +48,15 @@ export function skillFiles(directory) {
 }
 const skillDigest = (directory, files) => digest(files.map(name => [name, digest(fs.readFileSync(path.join(directory, name)))]));
 
-function trustedFile(file, root) {
-  if (!inside(root, file)) throw new Error("角色路径必须位于 Agent 配置目录内。");
-  let current = root;
-  for (const part of ["", ...path.relative(root, file).split(path.sep)]) {
-    current = path.join(current, part);
+function trustedFile(file, root, boundary = root, expectedRoot = fs.realpathSync(root)) {
+  if (!inside(root, file) || !inside(boundary, root)) throw new Error("角色路径必须位于 Agent 配置目录内。");
+  let current = boundary;
+  for (const part of ["", ...path.relative(boundary, file).split(path.sep)]) {
+    current = part ? path.join(current, part) : current;
     if (fs.lstatSync(current).isSymbolicLink()) throw new Error("Agent 配置资源不能使用符号链接。");
   }
+  if (fs.realpathSync(root) !== expectedRoot || !inside(expectedRoot, fs.realpathSync(file)))
+    throw new Error("Agent 配置资源已离开受信目录。");
   return file;
 }
 
@@ -65,8 +67,15 @@ export class AgentDefinition {
     this.root = root; this.file = path.resolve(file);
     this.revocation = new AbortController();
     const directory = path.dirname(this.file);
+    this.agentBoundary = inside(path.resolve(root), directory) ? path.resolve(root) : directory;
+    this.agentRealDirectory = fs.realpathSync(directory);
+    this.agentAncestors = [this.agentBoundary];
+    let ancestor = this.agentBoundary;
+    for (const part of path.relative(this.agentBoundary, directory).split(path.sep).filter(Boolean)) {
+      ancestor = path.join(ancestor, part); this.agentAncestors.push(ancestor);
+    }
     if (fs.lstatSync(this.file).size > 1024 * 1024) throw new Error("Agent 定义超过 1 MiB。");
-    this.raw = fs.readFileSync(trustedFile(this.file, directory), "utf8");
+    this.raw = fs.readFileSync(trustedFile(this.file, directory, this.agentBoundary, this.agentRealDirectory), "utf8");
     const definition = validateDefinition(JSON.parse(this.raw));
     this.definition = freeze(definition);
     const { agent, bindings } = definition;
@@ -85,7 +94,7 @@ export class AgentDefinition {
       if (!Object.hasOwn(bindings.knowledgeBases || {}, mount.kbId) || mounted.has(mount.kbId) || !mount.actions.includes('read')) throw new Error('知识库绑定缺失、重复或没有 read 权限。');
       mounted.add(mount.kbId);
     }
-    this.roleFile = trustedFile(path.resolve(directory, agent.instructions), directory);
+    this.roleFile = trustedFile(path.resolve(directory, agent.instructions), directory, this.agentBoundary, this.agentRealDirectory);
     this.workspacePath = path.resolve(directory, bindings.workspaceDir);
     validateUi(directory, agent.ui, this.workspacePath);
     // 角色与 Skill 是受信配置，不能放在用户和模型可写的工作区里。
@@ -143,7 +152,7 @@ export class AgentDefinition {
         if (skill.required) throw new Error(`必需 Skill 文件不存在：${skill.id}`);
         this.warnings.push(`可选 Skill 不存在：${skill.id}`); continue;
       }
-      if (packaged) trustedFile(skillPath, directory);
+      if (packaged) trustedFile(skillPath, directory, this.agentBoundary, this.agentRealDirectory);
       const info = fs.lstatSync(skillPath);
       if (!info.isFile() || info.isSymbolicLink() || info.size > 128 * 1024) throw new Error(`Skill 文件无效：${skill.id}`);
       if (ontology) {
@@ -162,7 +171,7 @@ export class AgentDefinition {
       ...(pathPrefix ? { scope: target => `${pathPrefix}/${target}` } : {}) });
     this.expected = this.sourceHash();
     this.sourceStamps = new FileStamps([this.file, this.roleFile, ...this.skills.flatMap(skill => skill.source
-      ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source));
+      ? skill.files.map(name => path.join(skill.source, name)) : [skill.path])], this.skills.filter(skill => skill.source).map(skill => skill.source), this.agentAncestors);
     // 模型需要知道有哪些 workflow 才能提议；它们的额外授权只在用户确认后的任务里生效。
     const workflows = this.workflows.list().filter(item => item.id !== "chat")
       .map(({ id, label, params, steps }) => ({ id, label, params: params ? Object.keys(params.properties) : [], steps: steps ? steps.length : 1 }));
@@ -179,9 +188,10 @@ export class AgentDefinition {
     try {
       if (!this.revoked && !this.sourceStamps.unchanged()) {
         const directory = path.dirname(this.file);
-        trustedFile(this.file, directory); trustedFile(this.roleFile, directory);
+        trustedFile(this.file, directory, this.agentBoundary, this.agentRealDirectory);
+        trustedFile(this.roleFile, directory, this.agentBoundary, this.agentRealDirectory);
         for (const skill of this.skills) {
-          if (skill.source) trustedFile(skill.path, directory);
+          if (skill.source) trustedFile(skill.path, directory, this.agentBoundary, this.agentRealDirectory);
           else if (fs.lstatSync(skill.path).isSymbolicLink()) throw new Error('Skill 文件不能是符号链接。');
         }
         if (this.sourceHash() !== this.expected) this.revoked = true;

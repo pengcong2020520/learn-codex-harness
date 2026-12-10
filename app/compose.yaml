@@ -321,7 +321,7 @@ services:
       AGENT_MAX_CONCURRENT_TURNS: ${AGENT_MAX_CONCURRENT_TURNS:-2}
       AGENT_MAX_QUEUED: ${AGENT_MAX_QUEUED:-200}
       AGENT_RATE_LIMIT_PER_MINUTE: ${AGENT_RATE_LIMIT_PER_MINUTE:-120}
-      AGENT_TRUSTED_PROXIES: ${AGENT_TRUSTED_PROXIES:-172.16.0.0/12}
+      AGENT_TRUSTED_PROXIES: ${AGENT_CADDY_PROXY_IP:-172.29.18.10}
       AGENT_MAX_SSE: ${AGENT_MAX_SSE:-20}
       AGENT_MEMORY_ENABLED: ${AGENT_MEMORY_ENABLED:-false}
       AGENT_MEMORY_USE: ${AGENT_MEMORY_USE:-true}
@@ -408,7 +408,10 @@ services:
       prepare: { condition: service_completed_successfully }
   caddy:
     <<: *runtime
-    networks: [default, walkthrough]
+    networks:
+      default:
+        ipv4_address: ${AGENT_CADDY_PROXY_IP:-172.29.18.10}
+      walkthrough: {}
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     mem_limit: 64m
     ports: ["127.0.0.1:${AGENT_PORT:-4317}:80"]
@@ -416,6 +419,7 @@ services:
     environment:
       AGENT_CLUSTER_NODES: ${AGENT_CLUSTER_NODES-node-a}
       NODE_B_UPSTREAM: ${NODE_B_UPSTREAM:-node-b:4341}
+      AGENT_EDGE_PROXY_IP: ${AGENT_EDGE_PROXY_IP:-172.29.18.11}
     entrypoint: ["/bin/sh", "/etc/caddy/caddy-upstreams.sh"]
     volumes: ["./web:/srv/ui:ro", "./deploy/Caddyfile:/etc/caddy/Caddyfile:ro", "./deploy/caddy-upstreams.sh:/etc/caddy/caddy-upstreams.sh:ro"]
     depends_on:
@@ -428,6 +432,9 @@ services:
   edge:
     <<: *runtime
     profiles: [https]
+    networks:
+      default:
+        ipv4_address: ${AGENT_EDGE_PROXY_IP:-172.29.18.11}
     image: caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
     mem_limit: 64m
     # 唯一公网端口例外：用户主动填写域名、启用 https profile 后才开放。

@@ -162,6 +162,23 @@ test("真实 PG + Redis：提交与 outbox 同事务、重复投递只领取一�
   assert.ok(delivered.length >= 3);
   assert.equal((await r.jobs.get("a")).status, "unconfirmed");
 });
+test('真实 Redis：新任务通知立即唤醒另一个节点的退避队列', async t => {
+  const root = tempRoot(t), channel = `agent:${randomUUID()}:wake`;
+  const producer = new RedisQueue(redisUrl, randomUUID(), {}, { wakeChannel: channel });
+  const consumer = new RedisQueue(redisUrl, randomUUID(), {}, { wakeChannel: channel, pollInterval: 5, maxPollInterval: 2000 });
+  cleanup(root, () => producer.close()); cleanup(root, () => consumer.close());
+  await producer.open(); await consumer.open();
+  let polls = 0;
+  consumer.poll = async () => { polls++; return false; };
+  consumer.start(() => {}, error => { throw error; });
+  await consumer.subscription;
+  await consumer.running;
+  for (let i = 0; i < 9; i++) await consumer.tick();
+  assert.equal(consumer.nextDelay, 2000);
+  const before = polls;
+  await producer.wake('thread-1');
+  await until(() => polls > before, 200);
+});
 test("真实文件 + PG：稳定 ID、版本更新、来源失效传播、路径与 ID 撤销一致", async (t) => {
   const r = await setup(t),
     original = path.join(r.files.workspace, "inputs/source.md");

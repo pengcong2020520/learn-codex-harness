@@ -73,15 +73,37 @@ export class RedisGuard {
   }
   acquireIdempotencyKey(key, ttlMs) {
     const now = this.now(), redisKey = digestKey('agent:once', `${this.namespace}:${key}`), token = randomUUID();
+    const active = this.keys.get(redisKey);
+    if (active && active.expiresAt > now) {
+      // 断线期间取得的本机键在 Redis 恢复后仍有效；补写剩余 TTL，避免同节点重新取得。
+      if (this.available() && !active.synced && !active.syncing) active.syncing = this.client.set(redisKey, active.token, { NX: true, PX: active.expiresAt - now })
+        .then(() => {
+          active.synced = true;
+          if (active.released) return this.client.eval(RELEASE_KEY, { keys: [redisKey], arguments: [active.token] }).catch(() => {});
+        }).catch(() => {}).finally(() => { active.syncing = null; });
+      if (active.syncing) return active.syncing.then(() => null);
+      return null;
+    }
+    const release = entry => () => {
+      entry.released = true;
+      if (this.keys.get(redisKey)?.token === entry.token) this.keys.delete(redisKey);
+      if (entry.synced && this.available()) this.client.eval(RELEASE_KEY, { keys: [redisKey], arguments: [entry.token] }).catch(() => {});
+    };
     const memory = () => {
       const existing = this.keys.get(redisKey);
       if (existing && existing.expiresAt > now) return null;
-      this.touch(this.keys, redisKey, { token, expiresAt: now + ttlMs }, now);
-      return () => { if (this.keys.get(redisKey)?.token === token) this.keys.delete(redisKey); };
+      const entry = { token, expiresAt: now + ttlMs, synced: false };
+      this.touch(this.keys, redisKey, entry, now);
+      return release(entry);
     };
     if (!this.available()) return memory();
     return this.client.set(redisKey, token, { NX: true, PX: ttlMs })
-      .then(result => result === 'OK' ? () => this.client.eval(RELEASE_KEY, { keys: [redisKey], arguments: [token] }).catch(() => {}) : null)
+      .then(result => {
+        if (result !== 'OK') return null;
+        const entry = { token, expiresAt: now + ttlMs, synced: true };
+        this.touch(this.keys, redisKey, entry, now);
+        return release(entry);
+      })
       .catch(memory);
   }
   getJson(key) {
