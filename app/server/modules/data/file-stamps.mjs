@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 const fields = ['dev', 'ino', 'mode', 'nlink', 'size', 'birthtimeNs', 'mtimeNs', 'ctimeNs'];
 const identityFields = ['dev', 'ino', 'mode', 'birthtimeNs'];
@@ -8,16 +9,16 @@ const signature = (file, identityOnly = false) => {
   if (stat.isSymbolicLink()) throw new Error('受信路径不能使用符号链接。');
   return (identityOnly ? identityFields : fields).map(field => String(stat[field])).join(':');
 };
+const contentHash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
-// 首次遍历目录；热路径只 lstat 已知文件与目录，定期重新哈希可覆盖时间戳碰撞。
+// 路径元数据用于发现目录变化；文件内容每次核验，防止等长同时间戳改写漏过门禁。
 export class FileStamps {
-  constructor(files, directories = [], ancestors = [], { verifyIntervalMs = 2000, now = Date.now } = {}) {
+  constructor(files, directories = [], ancestors = []) {
     this.ancestors = new Set(ancestors);
-    this.verifyIntervalMs = verifyIntervalMs;
-    this.now = now;
     this.refresh(files, directories);
   }
   refresh(files, directories = []) {
+    this.files = new Set(files);
     const paths = new Set([...this.ancestors, ...files]);
     const walk = directory => {
       paths.add(directory);
@@ -25,11 +26,14 @@ export class FileStamps {
     };
     for (const directory of directories) walk(directory);
     this.stamps = new Map([...paths].map(file => [file, signature(file, this.ancestors.has(file))]));
-    this.verifiedAt = this.now();
+    this.digests = new Map([...this.files].map(file => [file, contentHash(file)]));
   }
   unchanged() {
-    if (this.now() - this.verifiedAt >= this.verifyIntervalMs) return false;
-    try { return [...this.stamps].every(([file, value]) => signature(file, this.ancestors.has(file)) === value); }
+    try {
+      for (const [file, value] of this.stamps) if (signature(file, this.ancestors.has(file)) !== value) return false;
+      for (const [file, value] of this.digests) if (contentHash(file) !== value) return false;
+      return true;
+    }
     catch { return false; }
   }
 }

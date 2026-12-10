@@ -14,13 +14,13 @@ function edit(root, change) {
   const file = path.join(root, "agents/writing/agent.json"), value = JSON.parse(fs.readFileSync(file));
   change(value); fs.writeFileSync(file, JSON.stringify(value));
 }
-async function assemble(t, change = () => {}, toolOptions = {}) {
+async function assemble(t, change = () => {}) {
   const root = installToolFixture(tempRoot(t)); edit(root, change);
   const config = loadServerConfig(root, fixture), agent = new AgentDefinition(root);
   const runtime = await prepareRun(config.launch, root, { workspaceDir: agent.workspacePath, instructions: agent.instructions });
   agent.configure(config, runtime);
   const files = createFileTools(root, { workspaceDir: runtime.workspaceDir, sources: agent.sources, outputs: agent.outputs, assertCurrent: () => agent.assertCurrent() });
-  const registry = await createToolService(root, { agent, files, ...toolOptions }); agent.activate(registry.version);
+  const registry = await createToolService(root, { agent, files }); agent.activate(registry.version);
   return { root, config, agent, runtime, files, registry };
 }
 
@@ -113,28 +113,34 @@ test("工具目录撤销立即约束旧快照，不等待活动 turn 结束", as
   assert.ok(!registry.specs.some(tool => tool.name === "read_file"));
   assert.equal((await registry.call({ tool: "read_file", arguments: { path: "inputs/source.md" } })).success, false);
 });
-test('Agent 与工具热路径复用文件摘要；定义、角色、工具配置和实现改动立即拒绝', async t => {
+test('Agent 与工具热路径每次核验内容但复用解析结果；文件改动立即拒绝', async t => {
   for (const relative of ['agents/writing/agent.json', 'agents/writing/role.md']) await t.test(relative, async inner => {
     const { root, agent } = await assemble(inner);
     let hashes = 0;
     const sourceHash = agent.sourceHash.bind(agent);
     agent.sourceHash = () => { hashes++; return sourceHash(); };
-    agent.assertCurrent(); agent.assertCurrent();
-    assert.equal(hashes, 0);
+    const original = fs.readFileSync; let reads = 0;
+    fs.readFileSync = function (...args) {
+      if (String(args[0]) === path.join(root, relative)) reads++;
+      return original.apply(this, args);
+    };
+    try { agent.assertCurrent(); agent.assertCurrent(); assert.equal(reads, 2); assert.equal(hashes, 0); }
+    finally { fs.readFileSync = original; }
     fs.appendFileSync(path.join(root, relative), '\n ');
     assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
     assert.equal(hashes, 1);
   });
   for (const relative of ['config/tools/files.json', 'server/modules/tools/files.mjs']) await t.test(relative, async inner => {
     const { root, registry } = await assemble(inner);
-    const original = fs.readFileSync;
-    let reads = 0;
+    const original = fs.readFileSync, parse = JSON.parse;
+    let reads = 0, parses = 0;
     fs.readFileSync = function (...args) {
-      if (String(args[0]).startsWith(path.join(root, 'config/tools')) || String(args[0]).startsWith(path.join(root, 'server/modules/tools'))) reads++;
+      if (String(args[0]) === path.join(root, relative)) reads++;
       return original.apply(this, args);
     };
-    try { registry.specs; registry.specs; assert.equal(reads, 0); }
-    finally { fs.readFileSync = original; }
+    JSON.parse = function (...args) { parses++; return parse.apply(this, args); };
+    try { registry.specs; registry.specs; assert.equal(reads, 2); assert.equal(parses, 0); }
+    finally { fs.readFileSync = original; JSON.parse = parse; }
     fs.appendFileSync(path.join(root, relative), '\n ');
     assert.deepEqual(registry.specs, []);
     assert.equal((await registry.call({ tool: 'list_files', arguments: {} })).success, false);
@@ -160,13 +166,14 @@ test('工具上层目录被符号链接替换也立即拒绝', async t => {
     } finally { fs.unlinkSync(directory); fs.renameSync(moved, directory); }
   });
 });
-test('文件元数据碰撞时定期内容校验仍拒绝 Agent 与工具篡改', async t => {
-  for (const relative of ['agents/writing/role.md', 'config/tools/files.json', 'server/modules/tools/files.mjs']) await t.test(relative, async inner => {
-    let clock = 0;
-    const { root, agent, registry } = await assemble(inner, () => {}, { verifyIntervalMs: 1, stampNow: () => clock });
-    agent.sourceStamps.now = () => clock;
-    agent.sourceStamps.verifyIntervalMs = 1;
-    agent.sourceStamps.verifiedAt = clock;
+test('文件元数据碰撞时第一次检查就拒绝 Agent 与工具篡改', async t => {
+  for (const relative of ['agents/writing/agent.json', 'agents/writing/role.md', 'agents/writing/skills/write-article/SKILL.md',
+    'config/tools/files.json', 'server/modules/tools/files.mjs']) await t.test(relative, async inner => {
+    let root, agent, registry;
+    if (relative.endsWith('SKILL.md')) {
+      root = installToolFixture(tempRoot(inner), { article: true });
+      agent = new AgentDefinition(root);
+    } else ({ root, agent, registry } = await assemble(inner));
     const file = path.join(root, relative), oldStat = fs.lstatSync(file, { bigint: true });
     const body = fs.readFileSync(file), tampered = Buffer.from(body);
     tampered[0] ^= 1; fs.writeFileSync(file, tampered);
@@ -177,12 +184,8 @@ test('文件元数据碰撞时定期内容校验仍拒绝 Agent 与工具篡改'
     };
     try {
       if (relative.startsWith('agents/')) {
-        agent.assertCurrent();
-        clock = 1;
         assert.throws(() => agent.assertCurrent(), error => error.code === 'AGENT_CHANGED');
       } else {
-        assert.ok(registry.specs.length > 0);
-        clock = 1;
         assert.deepEqual(registry.specs, []);
       }
     } finally { fs.lstatSync = original; }

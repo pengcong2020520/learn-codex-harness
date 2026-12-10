@@ -43,17 +43,15 @@ export function readToolSources(root) {
   return { files, version: hash.digest("hex") };
 }
 
-export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir,
-  verifyIntervalMs = 2000, stampNow = Date.now } = {}) {
+export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir } = {}) {
   const policy = files ? null : agent || new AgentDefinition(root);
   const fileService = files || createFileTools(root, { workspaceDir: workspaceDir || policy.workspacePath, sources: policy.sources, outputs: policy.outputs });
   const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-  const entries = new Map(), groups = [];
+  const entries = new Map(), groups = [], enabledNames = new Set(), noNames = new Set();
   const toolStamps = new FileStamps([...source.files.keys()].map(file => path.join(root, file)),
     [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')],
-    [root, path.join(root, 'config'), path.join(root, 'server'), path.join(root, 'server/modules')],
-    { verifyIntervalMs, now: stampNow });
-  let currentVersion = source.version, currentFiles = source.files;
+    [root, path.join(root, 'config'), path.join(root, 'server'), path.join(root, 'server/modules')]);
+  let currentVersion = source.version;
   // 接受工具删除/禁用后立即收紧旧快照，回滚实现不会恢复已经撤销的入口。
   const currentNames = () => {
     if (!agent) return null;
@@ -61,20 +59,12 @@ export async function createToolService(root, { source = readToolSources(root), 
     if (!toolStamps.unchanged()) {
       try {
         const current = readToolSources(root);
-        currentVersion = current.version; currentFiles = current.files;
+        currentVersion = current.version;
         toolStamps.refresh([...current.files.keys()].map(file => path.join(root, file)),
           [path.join(root, 'config/tools'), path.join(root, 'server/modules/tools')]);
       } catch { currentVersion = null; }
     }
-    const names = new Set();
-    if (currentVersion !== source.version) return names;
-    for (const [file, body] of currentFiles) {
-      if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;
-      const config = JSON.parse(body);
-      if (config.enabled === false) continue;
-      for (const spec of config.tools || []) names.add(spec.name);
-    }
-    return names;
+    return currentVersion === source.version ? enabledNames : noNames;
   };
   for (const [file, body] of source.files) {
     if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;
@@ -94,6 +84,7 @@ export async function createToolService(root, { source = readToolSources(root), 
         Object.keys(spec).some(key => !["name", "label", "description", "readOnly", "inputSchema"].includes(key))) throw new Error(`工具定义无效：${path.basename(file)}`);
       if (entries.has(spec.name)) throw new Error(`工具重名：${spec.name}`);
       entries.set(spec.name, { spec, validate: ajv.compile(spec.inputSchema) });
+      enabledNames.add(spec.name);
     }
     groups.push({ ...config, scope: config.scope ?? "system", id: path.relative(path.join("config", "tools"), file) });
   }
