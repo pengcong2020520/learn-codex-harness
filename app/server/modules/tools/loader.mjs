@@ -25,8 +25,10 @@ export function readToolSources(root) {
   function collect(relative, extension) {
     const directory = path.join(resolvedRoot, relative);
     trustedDirectory(relative);
-    directories.set(directory, fs.lstatSync(directory, { bigint: true }));
-    for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const stat = fs.lstatSync(directory, { bigint: true });
+    const items = fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    directories.set(directory, { stat, names: items.map(item => item.name).sort() });
+    for (const item of items) {
       if (item.name.startsWith(".")) continue;
       const name = path.join(relative, item.name);
       if (item.isSymbolicLink()) throw new Error("工具目录不接受符号链接。");

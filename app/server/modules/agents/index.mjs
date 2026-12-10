@@ -29,8 +29,10 @@ export function skillFiles(directory, foundDirectories = new Map()) {
     || /^(schemas|examples|resources)\/.+\.json$/.test(name);
   const walk = relative => {
     const current = path.join(directory, relative);
-    foundDirectories.set(current, fs.lstatSync(current, { bigint: true }));
-    for (const entry of fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const stat = fs.lstatSync(current, { bigint: true });
+    const entries = fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+    foundDirectories.set(current, { stat, names: entries.map(entry => entry.name) });
+    for (const entry of entries) {
       // 按码点排序：Skill 指纹不能随系统语言环境变化。
       if (entry.name.startsWith(".")) continue;
       const name = relative ? `${relative}/${entry.name}` : entry.name;

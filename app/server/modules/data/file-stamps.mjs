@@ -17,13 +17,25 @@ export class FileStamps {
     this.ancestors = new Set(ancestors);
     // 基线摘要只取版本和解析实际使用过的字节；目录状态取同一次发现遍历。
     this.stamps = new Map([...this.ancestors].map(file => [file, signature(file, true)]));
-    for (const [directory, stat] of directories) this.stamps.set(directory, signatureFromStat(stat));
+    this.directoryNames = new Map();
+    for (const [directory, { stat, names }] of directories) {
+      this.stamps.set(directory, signatureFromStat(stat));
+      this.directoryNames.set(directory, names);
+    }
     for (const file of contents.keys()) this.stamps.set(file, signature(file));
     this.digests = new Map([...contents].map(([file, body]) => [file, bufferHash(body)]));
+    this.checkedDiscovery = false;
   }
   unchanged() {
     try {
       for (const [file, value] of this.stamps) if (signature(file, this.ancestors.has(file)) !== value) return false;
+      if (!this.checkedDiscovery) {
+        for (const [directory, names] of this.directoryNames) {
+          const current = fs.readdirSync(directory).sort();
+          if (current.length !== names.length || current.some((name, index) => name !== names[index])) return false;
+        }
+        this.checkedDiscovery = true;
+      }
       for (const [file, value] of this.digests) if (contentHash(file) !== value) return false;
       return true;
     }

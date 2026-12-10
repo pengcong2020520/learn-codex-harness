@@ -238,7 +238,8 @@ test('目录发现后、摘要基线建立前新增文件立即撤销旧快照',
   for (const relative of ['agents/writing/skills/write-article', 'config/tools']) await t.test(relative, async inner => {
     const root = installToolFixture(tempRoot(inner), { article: true });
     const directory = path.join(root, relative), late = path.join(directory, relative.startsWith('agents/') ? 'NOTICE.md' : 'late.json');
-    const readdir = fs.readdirSync; let added = false;
+    const readdir = fs.readdirSync, lstat = fs.lstatSync, oldStat = lstat(directory, { bigint: true });
+    let added = false;
     fs.readdirSync = function (target, options) {
       const entries = readdir.call(this, target, options);
       if (!added && String(target) === directory) {
@@ -246,6 +247,10 @@ test('目录发现后、摘要基线建立前新增文件立即撤销旧快照',
         fs.writeFileSync(late, relative.startsWith('agents/') ? '补充资料' : '{"enabled":false}');
       }
       return entries;
+    };
+    fs.lstatSync = function (target, options) {
+      if (String(target) === directory && options?.bigint) return oldStat;
+      return lstat.call(this, target, options);
     };
     try {
       const agent = new AgentDefinition(root);
@@ -255,7 +260,7 @@ test('目录发现后、摘要基线建立前新增文件立即撤销旧快照',
         assert.deepEqual(registry.specs, []);
       }
       assert.equal(added, true);
-    } finally { fs.readdirSync = readdir; }
+    } finally { fs.readdirSync = readdir; fs.lstatSync = lstat; }
   });
 });
 
