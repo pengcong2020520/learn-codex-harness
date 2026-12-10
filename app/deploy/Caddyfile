@@ -1,3 +1,11 @@
+{
+    servers {
+        # 只接受固定 edge 容器追加的转发链，其他 Docker 容器不能伪造客户端。
+        trusted_proxies static {$AGENT_EDGE_PROXY_IP:172.29.18.11}
+        trusted_proxies_strict
+    }
+}
+
 :80 {
     # / 与 /app/* 由下方统一反向代理交给节点，按当前 Agent 选择入口。
     redir /ui /ui/ 302
@@ -13,6 +21,7 @@
     handle {
         respond /health 200
         reverse_proxy {$AGENT_UPSTREAMS:node-a:4340} {
+            header_up X-Real-IP {client_ip}
             health_uri /ready
             health_status 200
             health_interval 1s

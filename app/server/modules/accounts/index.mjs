@@ -13,7 +13,7 @@ export class Accounts {
     Object.assign(this, { store, now, verify, limits });
   }
   async login({ username, password }, source, clientHint = 'CLI') {
-    const finish = this.limits.begin(username, source);
+    const finish = await this.limits.begin(username, source);
     let success = false;
     try {
       const user = await this.store.byUsername(normalizeUsername(username));
@@ -27,7 +27,7 @@ export class Accounts {
       if (!saved) throw new AppError('用户名或密码错误。', 401, 'LOGIN_FAILED');
       success = true;
       return { token, expiresAt, user: publicUser(user) };
-    } finally { finish(success); }
+    } finally { await finish(success); }
   }
   async authenticate(authorization) {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization || '');

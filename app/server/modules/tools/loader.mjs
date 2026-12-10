@@ -6,20 +6,35 @@ import Ajv from "ajv";
 import { toolContract } from "../agents/contracts.mjs";
 import { AgentDefinition } from "../agents/index.mjs";
 import { createFileTools } from "../data/files.mjs";
+import { FileStamps } from '../data/file-stamps.mjs';
 
 // 配置和实现都是部署者信任的代码，不从 workspace、网页或模型输出加载。
 export function readToolSources(root) {
-  const files = new Map();
+  const files = new Map(), directories = new Map();
+  const resolvedRoot = path.resolve(root), realRoot = fs.realpathSync(resolvedRoot);
+  function trustedDirectory(relative) {
+    let current = resolvedRoot;
+    for (const part of ["", ...relative.split(path.sep).filter(Boolean)]) {
+      current = part ? path.join(current, part) : current;
+      const stat = fs.lstatSync(current);
+      const real = fs.realpathSync(current);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || (real !== realRoot && !real.startsWith(`${realRoot}${path.sep}`)))
+        throw new Error("工具目录不能是符号链接或离开受信目录。");
+    }
+  }
   function collect(relative, extension) {
-    const directory = path.join(root, relative);
-    if (fs.lstatSync(directory).isSymbolicLink()) throw new Error("工具目录不能是符号链接。");
-    for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const directory = path.join(resolvedRoot, relative);
+    trustedDirectory(relative);
+    const stat = fs.lstatSync(directory, { bigint: true });
+    const items = fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    directories.set(directory, { stat, names: items.map(item => item.name).sort() });
+    for (const item of items) {
       if (item.name.startsWith(".")) continue;
       const name = path.join(relative, item.name);
       if (item.isSymbolicLink()) throw new Error("工具目录不接受符号链接。");
       if (item.isDirectory()) { collect(name, extension); continue; }
       if (!item.isFile() || !name.endsWith(extension)) continue;
-      const body = fs.readFileSync(path.join(root, name));
+      const body = fs.readFileSync(path.join(resolvedRoot, name));
       if (body.length > 1024 * 1024 || files.size >= 200) throw new Error("工具目录过大。");
       files.set(name, body);
     }
@@ -28,27 +43,24 @@ export function readToolSources(root) {
   collect("server/modules/tools", ".mjs");
   const hash = createHash("sha256");
   for (const [name, body] of files) hash.update(name).update("\0").update(body).update("\0");
-  return { files, version: hash.digest("hex") };
+  return { files, directories, version: hash.digest("hex") };
 }
 
 export async function createToolService(root, { source = readToolSources(root), snapshotDir, nodeEnv = "development", runWeb, files, agent, gate, knowledge, tasks, skills, media, workspaceDir } = {}) {
   const policy = files ? null : agent || new AgentDefinition(root);
   const fileService = files || createFileTools(root, { workspaceDir: workspaceDir || policy.workspacePath, sources: policy.sources, outputs: policy.outputs });
   const ajv = new Ajv({ strict: true, allErrors: false, validateFormats: false });
-  const entries = new Map(), groups = [];
+  const entries = new Map(), groups = [], enabledNames = new Set(), noNames = new Set();
+  const resolvedRoot = path.resolve(root);
+  const toolStamps = new FileStamps(new Map([...source.files].map(([file, body]) => [path.join(resolvedRoot, file), body])), source.directories,
+    [resolvedRoot, path.join(resolvedRoot, 'config'), path.join(resolvedRoot, 'server'), path.join(resolvedRoot, 'server/modules')]);
+  let revoked = false;
   // 接受工具删除/禁用后立即收紧旧快照，回滚实现不会恢复已经撤销的入口。
   const currentNames = () => {
     if (!agent) return null;
     agent.assertCurrent();
-    const names = new Set();
-    const current = readToolSources(root);
-    for (const [file, body] of current.files) {
-      if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;
-      const config = JSON.parse(body);
-      if (config.enabled === false) continue;
-      for (const spec of config.tools || []) names.add(spec.name);
-    }
-    return names;
+    if (!revoked && !toolStamps.unchanged()) revoked = true;
+    return revoked ? noNames : enabledNames;
   };
   for (const [file, body] of source.files) {
     if (!file.startsWith(`config${path.sep}tools${path.sep}`)) continue;
@@ -68,6 +80,7 @@ export async function createToolService(root, { source = readToolSources(root), 
         Object.keys(spec).some(key => !["name", "label", "description", "readOnly", "inputSchema"].includes(key))) throw new Error(`工具定义无效：${path.basename(file)}`);
       if (entries.has(spec.name)) throw new Error(`工具重名：${spec.name}`);
       entries.set(spec.name, { spec, validate: ajv.compile(spec.inputSchema) });
+      enabledNames.add(spec.name);
     }
     groups.push({ ...config, scope: config.scope ?? "system", id: path.relative(path.join("config", "tools"), file) });
   }

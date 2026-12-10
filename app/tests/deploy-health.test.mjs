@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHttpService } from '../server/modules/http/index.mjs';
-import { createReadiness, RequestLimits, deploymentConfig, gracefulShutdown } from '../server/modules/deployment/index.mjs';
+import { createReadiness, RequestLimits, deploymentConfig, gracefulShutdown, clientAddress, trustedProxies } from '../server/modules/deployment/index.mjs';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'app-health-'));
@@ -90,4 +90,58 @@ test('shutdown: 同步停止派发、先标待核对、后清理，截止时间�
 test('defaults: 所有部署数值固定且拒绝无效覆盖', () => {
   assert.deepEqual(deploymentConfig(), { maxConcurrentTurns: 2, maxQueued: 200, rateLimit: 120, maxSse: 20 });
   for (const key of ['AGENT_MAX_CONCURRENT_TURNS', 'AGENT_MAX_QUEUED', 'AGENT_RATE_LIMIT_PER_MINUTE', 'AGENT_MAX_SSE']) assert.throws(() => deploymentConfig({ [key]: '-1' }));
+  assert.equal(deploymentConfig({ AGENT_MAX_CONCURRENT_TURNS: '3' }).maxConcurrentTurns, 3);
+  assert.throws(() => deploymentConfig({ AGENT_MAX_CONCURRENT_TURNS: '9' }), /AGENT_MAX_CONCURRENT_TURNS/);
+});
+test('反代来源：只信任配置中的上一跳，真实 IP 必须是单个合法地址，转发链从右向左解析', () => {
+  const proxies = trustedProxies('127.0.0.1,::1,172.16.0.0/12');
+  const req = (remote, headers) => ({ socket: { remoteAddress: remote }, headers });
+  assert.equal(clientAddress(req('10.0.0.5', { 'x-real-ip': '10.0.0.99', 'x-forwarded-for': '10.0.0.98' }), proxies), '10.0.0.5');
+  assert.equal(clientAddress(req('127.0.0.1', { 'x-real-ip': '10.0.0.6' }), proxies), '10.0.0.6');
+  assert.equal(clientAddress(req('::ffff:127.0.0.1', { 'x-real-ip': '10.0.0.7' }), proxies), '10.0.0.7');
+  assert.equal(clientAddress(req('172.18.0.3', { 'x-real-ip': '172.18.0.2', 'x-forwarded-for': '10.0.0.8, 172.18.0.2' }), proxies), '10.0.0.8');
+  assert.equal(clientAddress(req('127.0.0.1', { 'x-real-ip': '10.0.0.9, 10.0.0.10' }), proxies), '127.0.0.1');
+  assert.equal(clientAddress(req('127.0.0.1', { 'x-forwarded-for': '10.0.0.8, invalid' }), proxies), '127.0.0.1');
+  for (const value of ['not-an-ip', '10.0.0.0/33', '::1/129']) assert.throws(() => trustedProxies(value), /AGENT_TRUSTED_PROXIES/);
+});
+test('Compose 仅信任固定 Caddy 地址，内网真实客户端保留且其他容器不能伪造来源', () => {
+  const compose = fs.readFileSync(new URL('../compose.yaml', import.meta.url), 'utf8');
+  const caddy = fs.readFileSync(new URL('../deploy/Caddyfile', import.meta.url), 'utf8');
+  const edge = fs.readFileSync(new URL('../deploy/Caddyfile.edge', import.meta.url), 'utf8');
+  assert.match(compose, /AGENT_TRUSTED_PROXIES: \$\{AGENT_CADDY_PROXY_IP:-172\.29\.18\.10\}/);
+  assert.match(compose, /^  caddy:\n[\s\S]*?ipv4_address: \$\{AGENT_CADDY_PROXY_IP:-172\.29\.18\.10\}/m);
+  assert.match(compose, /^  edge:\n[\s\S]*?ipv4_address: \$\{AGENT_EDGE_PROXY_IP:-172\.29\.18\.11\}/m);
+  assert.match(caddy, /trusted_proxies static \{\$AGENT_EDGE_PROXY_IP:172\.29\.18\.11\}/);
+  assert.match(caddy, /header_up X-Real-IP \{client_ip\}/);
+  assert.match(edge, /header_up X-Real-IP \{remote_host\}/);
+  const proxies = trustedProxies('172.29.18.10');
+  const req = (remote, headers) => ({ socket: { remoteAddress: remote }, headers });
+  assert.equal(clientAddress(req('172.29.18.10', { 'x-real-ip': '172.18.1.25' }), proxies), '172.18.1.25');
+  assert.equal(clientAddress(req('172.29.18.12', { 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '198.51.100.7' }), proxies), '172.29.18.12');
+});
+test('IPv4 映射 IPv6 CIDR 按 96 位前缀转换', () => {
+  const proxies = trustedProxies('::ffff:192.0.2.0/120');
+  const req = remoteAddress => ({ socket: { remoteAddress }, headers: { 'x-real-ip': '203.0.113.8' } });
+  assert.equal(clientAddress(req('::ffff:192.0.2.7'), proxies), '203.0.113.8');
+  assert.equal(clientAddress(req('::ffff:198.51.100.7'), proxies), '198.51.100.7');
+  for (const prefix of [95, 129]) assert.throws(() => trustedProxies(`::ffff:192.0.2.0/${prefix}`), /AGENT_TRUSTED_PROXIES/);
+});
+test('本机限流表有上限，旧键清理每次最多扫描固定数量', () => {
+  let now = 0;
+  const limits = new RequestLimits({ now: () => now, maxEntries: 32 });
+  for (let i = 0; i < 32; i++) limits.request(null, `peer-${i}`);
+  assert.equal(limits.windows.size, 32);
+  let checked = 0;
+  const original = limits.windows[Symbol.iterator].bind(limits.windows);
+  limits.windows[Symbol.iterator] = function* () { for (const item of original()) { checked++; yield item; } };
+  now = 60000; limits.request(null, 'new-peer');
+  assert.ok(checked <= 9, `扫描了 ${checked} 个键`);
+  assert.ok(limits.windows.size <= 32);
+});
+test('Redis 在请求检查途中断开时退回本机计数，不把请求变成 500', async () => {
+  const limits = new RequestLimits({ rateLimit: 1, client: { isReady: true } });
+  let probes = 0;
+  limits.guard.available = () => ++probes === 1;
+  await limits.request(null, 'peer');
+  assert.equal(limits.guard.limits.size, 1);
 });

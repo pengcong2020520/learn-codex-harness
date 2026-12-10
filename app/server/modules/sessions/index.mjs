@@ -30,6 +30,8 @@ export class SessionService extends EventEmitter {
     // 每条回复各自的流式脱敏窗口；不挂在 turn 上，避免未脱敏的尾部进入快照。
     this.streams = new WeakMap();
     this.loading = new Map();
+    this.onUsageRecovered = () => this.emit('usageRecovered');
+    this.usage.on?.('recovered', this.onUsageRecovered);
     this.onNotification = message => {
       const session = this.sessions.get(message.params?.threadId), ownerId = session?.ownerId;
       if (message.runtimeOwner && message.runtimeOwner !== ownerId) return;
@@ -268,9 +270,10 @@ export class SessionService extends EventEmitter {
       const context = this.turnUsage.get(turn);
       const selected = context?.model || session.model || this.config.launch.model || "unknown";
       const model = selected.includes("/") ? selected : `direct/${selected}`;
-      // 同步排入写入链，预算会等待它；写入失败停止派发，不能静默漏账。
+      // 同步排入写入链；写入失败由预算门禁暂时阻断派发，健康写入后再唤醒队列。
       try {
-        void this.usage.recordChat(params, { model, taskId: context?.taskId || null }).catch(error => this.emit("usageError", error));
+        void this.usage.recordChat(params, { model, taskId: context?.taskId || null })
+          .catch(error => this.emit("usageError", error));
       } catch (error) { this.emit("usageError", error); }
       return;
     }
@@ -363,5 +366,7 @@ export class SessionService extends EventEmitter {
     this.timers.clear();
     this.deltas.clear();
     this.rpc.off("notification", this.onNotification);
+    this.usage.off?.('recovered', this.onUsageRecovered);
+    this.usage.close?.();
   }
 }

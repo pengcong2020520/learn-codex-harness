@@ -1,6 +1,8 @@
 import { businessQuery } from '../data/write.mjs';
 import { AppError } from '../../../shared/errors.mjs';
 import { budgetConfig } from './config.mjs';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 
 const formatters = new Map();
 export function dayKey(time, timezone) {
@@ -37,14 +39,26 @@ function add(target, row) {
   target.estimatedCost += Number(row.estimatedCost);
 }
 
-export class UsageService {
-  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now } = {}) {
+export class UsageService extends EventEmitter {
+  constructor({ pool, scope, registry = null, budget = budgetConfig(), now = Date.now, maxThreadTotals = 10000,
+    retryBaseMs = 200, retryMaxMs = 2000 } = {}) {
+    super();
     Object.assign(this, { pool, scope, registry, budget, now });
     this.storage = pool ? 'postgres' : 'memory';
     this.currency = registry?.currency || 'CNY';
     this.rows = [];
     this.pending = Promise.resolve();
     this.threadTotals = new Map();
+    this.chatEvents = new Map();
+    this.failedChatEvents = new Set();
+    this.maxThreadTotals = maxThreadTotals;
+    this.usageError = null;
+    this.retryBaseMs = retryBaseMs;
+    this.retryMaxMs = Math.max(retryBaseMs, retryMaxMs);
+    this.retryDelay = retryBaseMs;
+    this.retryTimer = null;
+    this.flushPromise = null;
+    this.closed = false;
   }
   record({ source, model, threadId = null, turnId = null, taskId = null, inputTokens = 0, cachedInputTokens = 0,
     outputTokens = 0, reasoningOutputTokens = 0, totalTokens = inputTokens + outputTokens, units = null, eventKey = null, createdAt = this.now() }) {
@@ -60,9 +74,9 @@ export class UsageService {
       + outputTokens * (pricing.output || 0)) / 1e6 + (units || 0) * (unitPrice || 0) : null;
     const row = { source, model, threadId, turnId, taskId, createdAt, inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units,
       currency: this.currency, estimatedCost: cost, requests: 1, unpricedRequests: cost === null ? 1 : 0 };
-    // 失败保持在链上，后续预算读取也失败，不能带着不完整账本继续派发。
+    // 当前写入的错误交给调用方；队列尾恢复，以便后续健康写入解除暂时的预算阻断。
     const ownerId = this.pool ? this.scope.ownerId : null;
-    this.pending = this.pending.then(async () => {
+    const next = this.pending.then(async () => {
       if (!this.pool) {
         if (!eventKey || !this.rows.some(item => item.eventKey === eventKey)) this.rows.push({ ...row, eventKey });
         return;
@@ -72,17 +86,74 @@ export class UsageService {
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) ON CONFLICT(instance_id,owner_id,event_key) DO NOTHING`,
       [this.scope.instanceId, ownerId, new Date(createdAt), threadId, turnId, taskId, source, model,
         inputTokens, cachedInputTokens, outputTokens, reasoningOutputTokens, totalTokens, units, this.currency, cost, eventKey]);
-    });
-    return this.pending;
+    }).then(() => { if (!this.chatEvents.size && !this.failedChatEvents.size) this.usageError = null; }, error => { this.usageError = error; throw error; });
+    this.pending = next.catch(() => {});
+    return next;
   }
   recordChat({ threadId, turnId, tokenUsage }, context) {
     const total = tokenUsage.total.totalTokens;
-    if (this.threadTotals.has(threadId) && total <= this.threadTotals.get(threadId)) return this.pending;
-    this.threadTotals.set(threadId, total);
-    return this.record({ ...context, ...tokenUsage.last, threadId, turnId, source: 'chat' });
+    const eventKey = `chat:${createHash('sha256').update(`${threadId}:${total}`).digest('hex')}`;
+    const failed = [...this.failedChatEvents].map(key => this.chatEvents.get(key)).filter(event => event?.threadId === threadId);
+    let event = this.chatEvents.get(eventKey);
+    if (!event && total > (this.threadTotals.get(threadId) ?? -1)) {
+      event = { eventKey, threadId, total, input: { ...context, ...tokenUsage.last, threadId, turnId, source: 'chat', eventKey }, promise: null, failed: false };
+      this.chatEvents.set(eventKey, event);
+    }
+    const attempts = [...failed, ...(event && !failed.includes(event) ? [event] : [])].map(item => this.persistChat(item));
+    return attempts.length ? Promise.all(attempts).then(() => {}) : this.pending;
+  }
+  persistChat(event) {
+    if (event.promise) return event.promise;
+    event.promise = this.record(event.input).then(() => {
+      this.chatEvents.delete(event.eventKey);
+      this.failedChatEvents.delete(event.eventKey);
+      const previous = this.threadTotals.get(event.threadId) ?? -1;
+      this.threadTotals.delete(event.threadId);
+      this.threadTotals.set(event.threadId, Math.max(previous, event.total));
+      while (this.threadTotals.size > this.maxThreadTotals) this.threadTotals.delete(this.threadTotals.keys().next().value);
+      if (!this.chatEvents.size && !this.failedChatEvents.size) {
+        const recovering = Boolean(this.usageError);
+        this.usageError = null;
+        clearTimeout(this.retryTimer); this.retryTimer = null; this.retryDelay = this.retryBaseMs;
+        if (recovering) this.emit('recovered');
+      }
+    }, error => {
+      event.failed = true;
+      this.failedChatEvents.add(event.eventKey);
+      this.scheduleRetry();
+      throw error;
+    }).finally(() => { event.promise = null; });
+    return event.promise;
+  }
+  scheduleRetry() {
+    if (this.closed || this.retryTimer || !this.failedChatEvents.size) return;
+    const delay = this.retryDelay;
+    this.retryDelay = Math.min(this.retryMaxMs, delay * 2);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flushFailed().catch(() => {});
+    }, delay);
+    this.retryTimer.unref?.();
+  }
+  flushFailed() {
+    if (this.flushPromise) return this.flushPromise;
+    const events = [...this.failedChatEvents].map(key => this.chatEvents.get(key)).filter(Boolean);
+    if (!events.length) return Promise.resolve();
+    const next = Promise.allSettled(events.map(event => this.persistChat(event))).then(results => {
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    });
+    this.flushPromise = next.finally(() => { this.flushPromise = null; });
+    return this.flushPromise;
+  }
+  close() {
+    this.closed = true;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
   }
   async grouped(start, end) {
     await this.pending;
+    if (this.usageError) throw this.usageError;
     if (!this.pool) return this.rows.filter(row => row.createdAt >= start && row.createdAt < end)
       .map(row => ({ ...row, day: dayKey(row.createdAt, this.budget.timezone), estimatedCost: row.estimatedCost || 0 }));
     return (await businessQuery(this.pool, `SELECT model,source,currency,to_char(created_at AT TIME ZONE $5,'YYYY-MM-DD') AS day,

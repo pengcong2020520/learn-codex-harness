@@ -38,6 +38,7 @@ import { pricingWarning } from "./modules/usage/config.mjs";
 import { MediaService } from "./modules/media/index.mjs";
 import { MediaJobs } from "./modules/media/store.mjs";
 import { openData } from "./modules/data/index.mjs";
+import { LoginLimits } from './modules/accounts/limits.mjs';
 
 // 主流程只组装模块：配置 → 独占锁 → 数据服务 → Codex → 业务模块 → HTTP → 就绪。
 export async function startAgentServer({ config = loadServerConfig(), cli, log = console.log, dataFactory = openData, validationOnly = false, generation, externalHttp = false } = {}) {
@@ -65,7 +66,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     const markUnconfirmed = config.sharding ? () => data.jobs.recover("节点已隔离，执行结果待核对。") : generation ? trackDispatch(data.jobs, data.pool, data.scope.instanceId) : null;
     // After term loss, only the next control may recover unfinished work.
     if (config.sharding) config.sharding.pool = data.pool;
-    const accounts = data.accounts || new Accounts(new AccountStore(data.pool, data.scope.instanceId));
+    const accounts = data.accounts || new Accounts(new AccountStore(data.pool, data.scope.instanceId), { limits: new LoginLimits({ client: data.queue?.commands, namespace: data.scope.instanceId }) });
     if (!data.accounts) lifecycle.defer(await guardStartup(accounts.store, config.authMemorySetting));
     const usage = new UsageService({ pool: data.pool, scope: data.scope, registry: config.registry, budget: config.budget });
     lifecycle.defer(() => usage.pending);
