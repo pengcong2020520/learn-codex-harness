@@ -2,7 +2,7 @@
 
 协作流程把几个 Agent 排成一条流水线：谁在哪个岗位、每个岗位能读写哪些目录、每一步产出什么、做完去哪一步、哪里要人拍板。它只规定分工和终点；每一步具体怎么做，仍由岗位 Agent 自己的 Codex 执行循环决定。
 
-当前提供流程的声明、装载与检查；服务端按流程执行（岗位任务、暂存与发布、关口、返工）尚未提供。
+服务端按声明执行岗位任务：每个节点在对应的用户 × Agent 运行环境中工作，产物先写入本次尝试的暂存区；检查通过后由服务端发布到运行项目。关口由运行主人拍板，审查节点按结论和 `maxRetries` 返工。
 
 ## 放在哪里、怎么启用
 
@@ -77,6 +77,37 @@ npm run flow:check -- flows/my-flow/flow.json config/runtime/project.json       
 - 任务模板在流程目录内，是非空的独立普通文件，不跟随符号链接，不超过 128 KiB。
 
 流程的内容哈希覆盖 `flow.json` 和引用的任务模板；集群各节点的成员指纹也包含它，节点之间的流程必须一致。
+
+## 运行 API
+
+先按[多 Agent 部署](multi-agent.md)启用含 `flows` 的 `project.json`，登录取得令牌，再调用 `/runs`。所有接口都使用 `Authorization: Bearer <登录令牌>`；运行只对创建它的用户可见，`flowId` 必须来自当前部署的流程注册表。
+
+```bash
+curl -X POST http://127.0.0.1:4317/runs \
+  -H 'Authorization: Bearer <登录令牌>' -H 'Content-Type: application/json' \
+  -d '{"flowId":"web-squad","input":"做一个读书会报名页"}'
+```
+
+响应的 `run.id` 是后续接口的运行号。创建成功后岗位任务异步执行；读取运行记录即可看到当前游标和状态。
+
+| 方法与路径 | 用途 |
+| --- | --- |
+| `POST /runs` | 创建运行；请求只接受 `flowId`、`input` |
+| `GET /runs` | 列出自己的最近 50 次运行 |
+| `GET /runs/:id` | 读取运行、节点尝试、已发布产物版本与关口决议 |
+| `GET /runs/:id/steps` | 列出节点尝试的状态与检查结果 |
+| `GET /runs/:id/steps/:node/:attempt` | 读取一次尝试的状态 |
+| `GET /runs/:id/steps/:node/:attempt/artifacts/:artifact` | 读取该岗位本次暂存的已声明产物，返回 `artifact`、`format`、`encoding`、`content`；文本用 `utf8`，图片和视频用 `base64` |
+| `POST /runs/:id/decisions` | 在 `waiting` 关口批准：`{"decision":"approve"}`；或打回：`{"decision":"reject","comment":"要修改的内容"}` |
+| `POST /runs/:id/cancel` | 结束进行中、等待中或待核对的运行；请求体为 `{}` |
+
+`running` 表示岗位任务正在排队或执行，`waiting` 表示等主人拍板，`needs-review` 表示结果或发布状态需要人工核对；`completed`、`cancelled`、`invalidated` 是终态。`needs-review` 没有自动重试入口，核对后可结束并新建运行。接口不接受客户端指定 owner、Agent、任务路径或发布路径；岗位可读写范围来自已校验的流程声明。
+
+每个暂存产物的检查和读取上限为 256 KiB；超过上限的尝试停在 `needs-review`，不会发布。
+
+## 重启恢复
+
+服务启动时读取账本中的 `running` 运行。已登记的任务 ID 会与任务管线核对：尚未提交的任务用同一个 ID 提交一次，已排队的任务由原队列继续执行；可能已发送但结果不确定的任务停在 `needs-review`，不会自动重发。已完成的任务重新检查暂存产物；发布前退出可继续发布，发布标记已写后退出只核对已发布文件的内容哈希，无法确认时停下待核对。`waiting` 关口原样等待，拍板时重新核对流程和岗位 Agent 版本；版本变化的运行标为 `invalidated`。
 
 ## 示例
 

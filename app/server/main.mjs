@@ -30,6 +30,8 @@ import { createUserFileTools } from "./modules/accounts/workspace.mjs";
 import path from 'node:path';
 import { PermissionGate, postAgent } from './modules/permissions/index.mjs';
 import { flowStepWorkflow } from './modules/flows/steps.mjs';
+import { RunLedger } from './modules/flows/ledger.mjs';
+import { FlowOrchestrator } from './modules/flows/orchestrator.mjs';
 import { KnowledgeService } from './modules/knowledge/index.mjs';
 import { createRag } from './modules/knowledge/rag.mjs';
 import { KnowledgeWorker } from './modules/knowledge/worker.mjs';
@@ -193,6 +195,11 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     });
     generation?.assert();
     await messages.open();
+    const flows = multi && agentRegistry.flows.list().length ? await new FlowOrchestrator({
+      ledger: new RunLedger(data.pool, data.scope), registry: agentRegistry, messages, sessions, rpc,
+      workspaceFor: owner => localFiles.workspaceFor(owner), permissionHub, sharding: config.sharding, log: safeLog,
+    }).open() : null;
+    lifecycle.defer(() => flows?.close());
     if (knowledge) knowledge.withOwner = (owner, work, kbId) => multi ? rpc.withAgent(owner, knowledgeAgent(agentRegistry, kbId), work) : rpc.withOwner(owner, work);
     if (media) media.withOwner = (owner, work, agentId) => permissionHub.withUser(owner, () => multi ? rpc.withAgent(owner, agentId, work) : rpc.withOwner(owner, work));
     if (knowledge && rag && !validationOnly) {
@@ -210,7 +217,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
     safeLog("缓存维护已启用：启动时及每小时检查；保留最近 5 次运行和 7 天内记录，不清理使用中的目录。");
 
     // 4. HTTP 按登录令牌验证用户；服务发现只发布地址。
-    const http = createHttpService({ config, uiAgent: baseAgent, agentRegistry, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, usage, permissionHub, log: safeLog });
+    const http = createHttpService({ config, uiAgent: baseAgent, agentRegistry, accounts, sessions, messages, flows, hub, redact, tools, memory, data, resources, gate, knowledge, files, usage, permissionHub, log: safeLog });
     lifecycle.defer(() => http.close());
     const url = externalHttp ? `http://${config.host}:${config.port}` : await http.listen();
     if (!externalHttp) publishConnection(config.root, { url }, lifecycle);
@@ -227,7 +234,7 @@ export async function startAgentServer({ config = loadServerConfig(), cli, log =
       void knowledge?.worker?.close().catch(() => {});
       void media?.close().catch(() => {});
     };
-    return { media, http, stopDispatch, config, agent, runtime, rpc, runtimes, sessions, messages, hub, tools, memory, maintenance, data, resources, gate, knowledge, usage, accounts, permissionHub, url, close: gracefulShutdown({
+    return { media, http, flows, stopDispatch, config, agent, runtime, rpc, runtimes, sessions, messages, hub, tools, memory, maintenance, data, resources, gate, knowledge, usage, accounts, permissionHub, url, close: gracefulShutdown({
       ...(generation ? { coordinated: true } : {}),
       stopDispatch,
       markUnconfirmed: async () => {
