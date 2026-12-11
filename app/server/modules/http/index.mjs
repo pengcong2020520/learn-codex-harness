@@ -34,7 +34,7 @@ async function readBody(request) {
 // HTTP 是客户端的入口；业务逻辑全部交给 sessions / messages 模块。
 // agentRegistry：多 Agent 时按 ?agent=、会话记录或默认 Agent 选择本次请求的运行环境；单 Agent 行为不变。
 const THREAD_BODY_ROUTES = new Set(['POST /sessions/resume', 'POST /messages', 'POST /tasks/confirm', 'POST /tasks/revise', 'POST /tasks/retry', 'POST /tasks/cancel', 'POST /queue/continue', 'POST /memory/contribution']);
-export function createHttpService({ config, uiAgent = config.agent, agentRegistry = null, accounts, sessions, messages, hub, redact, tools, memory, data, resources, gate, knowledge, files, permissionHub, usage = sessions.usage, readiness, log = console.error }) {
+export function createHttpService({ config, uiAgent = config.agent, agentRegistry = null, accounts, sessions, messages, flows = null, hub, redact, tools, memory, data, resources, gate, knowledge, files, permissionHub, usage = sessions.usage, readiness, log = console.error }) {
   const limits = new RequestLimits({ ...config.deployment, client: data?.queue?.commands, namespace: data?.scope?.instanceId });
   const ready = readiness || createReadiness({ config, data, messages, tools });
   const version = revision(config.root);
@@ -118,6 +118,21 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       }
       if (route === 'GET /auth/me') return json(200, { user: identity.user });
       if (route === 'GET /agents' && agentRegistry) return json(200, { agents: listAgents() });
+      if (pathname === '/runs' || pathname.startsWith('/runs/')) {
+        if (!flows) throw new AppError('当前部署没有启用协作流程。', 404);
+        if (url.search) throw new AppError('运行接口不接受查询参数。', 400);
+        if (route === 'POST /runs') return json(201, { run: await flows.create(await readJson()) });
+        if (route === 'GET /runs') return json(200, await flows.list());
+        const parts = pathname.split('/').slice(2);
+        if (parts.length === 1 && request.method === 'GET') return json(200, await flows.get(parts[0]));
+        if (parts.length === 2 && parts[1] === 'steps' && request.method === 'GET') return json(200, await flows.steps(parts[0]));
+        if (parts.length === 4 && parts[1] === 'steps' && request.method === 'GET') return json(200, await flows.step(parts[0], parts[2], parts[3]));
+        if (parts.length === 6 && parts[1] === 'steps' && parts[4] === 'artifacts' && request.method === 'GET')
+          return json(200, await flows.staged(parts[0], parts[2], parts[3], parts[5]));
+        if (parts.length === 2 && parts[1] === 'decisions' && request.method === 'POST') return json(200, await flows.decision(parts[0], await readJson()));
+        if (parts.length === 2 && parts[1] === 'cancel' && request.method === 'POST') return json(200, await flows.cancel(parts[0], await readJson()));
+        throw new AppError('接口不存在。', 404);
+      }
       if (route === 'POST /auth/logout') { await accounts.logout(identity); return json(200, { loggedOut: true }); }
       if (route === 'GET /admin/readiness') {
         if (identity.role !== 'admin') throw new AppError('只有管理员可以查看生产就绪清单。', 403);
@@ -306,7 +321,7 @@ export function createHttpService({ config, uiAgent = config.agent, agentRegistr
       throw new AppError("接口不存在。", 404);
       };
       // Agent 列表只读注册表与 Hub 授权，不占用运行环境。
-      const leaseFree = pathname.startsWith('/auth/') || pathname.startsWith('/hub') || pathname === '/me/plan' || pathname === '/agents';
+      const leaseFree = pathname.startsWith('/auth/') || pathname.startsWith('/hub') || pathname === '/me/plan' || pathname === '/agents' || pathname === '/runs' || pathname.startsWith('/runs/');
       const requestUrl = new URL(request.url, "http://127.0.0.1"), requestRoute = `${request.method} ${pathname}`;
       // 多 Agent：带会话的请求只按会话记录取 Agent，并在拉起进程前复查 Hub（套餐收回后返回 404）；
       // 其他请求按 ?agent= 或 POST /sessions 的 agent，缺省为默认 Agent。

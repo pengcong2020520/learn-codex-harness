@@ -5,7 +5,7 @@ import { TestJobs } from './jobs-fixture.mjs';
 
 test('撤权在 queued 阶段拒绝：必须写入 failed，不能只暂停会话留下 queued', async () => {
   const store = new TestJobs({ jobs: [{ id: 'after-revoke', threadId: 'carol-thread', status: 'queued', turnId: null }], paused: [] });
-  const service = { store, runtimeBusy: () => false };
+  const service = { store, runtimeBusy: () => false, stepOutcome: MessageService.prototype.stepOutcome };
   await MessageService.prototype.executionError.call(service, store.get('after-revoke'), Object.assign(new Error('资源不存在。'), { code: 'HUB_DENIED' }), false);
   assert.equal(store.get('after-revoke').status, 'failed');
   assert.equal(store.get('after-revoke').turnId, null);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { loadAgentRegistry } from '../server/modules/agents/registry.mjs';
-import { projectPaths, prepareProject, prepareStaging, checkStaging, publish } from '../server/modules/flows/project.mjs';
+import { projectPaths, prepareProject, prepareStaging, checkStaging, publish, readStagedArtifact } from '../server/modules/flows/project.mjs';
 
 const appRoot = path.resolve(import.meta.dirname, '..');
 const flow = loadAgentRegistry(appRoot, { projectFile: 'examples/web-team/project.json' }).flows.get('web-squad');
@@ -74,6 +74,20 @@ test('没声明 format 时只查文件存在：坏 HTML、非法 UTF-8 不因格
     const result = checkStaging(f.workspace, f.runId, flow, plain, attempt);
     assert.deepEqual([result.passed, result.checks.map(check => check.id)], [true, ['file-exists']]);
   }
+});
+
+test('暂存产物读取：文本按 UTF-8、二进制按 base64，且只读取本节点声明的产物', t => {
+  const f = fixture(t);
+  f.stage('build', 1, { 'site/index.html': HTML });
+  assert.deepEqual(readStagedArtifact(f.workspace, f.runId, flow, node('build'), 1, 'site'),
+    { artifact: 'site', format: 'html', encoding: 'utf8', content: HTML });
+  const binaryFlow = { ...flow, artifacts: { image: 'site/image.png' } };
+  const binaryNode = { ...node('build'), outputs: ['image'] };
+  const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]);
+  f.stage('build', 2, { 'site/image.png': image });
+  assert.deepEqual(readStagedArtifact(f.workspace, f.runId, binaryFlow, binaryNode, 2, 'image'),
+    { artifact: 'image', format: 'png', encoding: 'base64', content: image.toString('base64') });
+  assert.throws(() => readStagedArtifact(f.workspace, f.runId, binaryFlow, binaryNode, 2, 'site'), /产物不存在/);
 });
 
 test('巡查结论只从结论文件读：字段原值交给状态机，读不出就不通过', t => {

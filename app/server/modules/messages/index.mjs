@@ -4,6 +4,7 @@ import { currentIdentity, runOwner } from "../accounts/context.mjs";
 import { userWorkspace } from "../accounts/workspace.mjs";
 import { validateEffort } from "../gateway/router.mjs";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { AppError, requireId, requireText } from "../../../shared/errors.mjs";
 import { UPLOADS_DIR } from "../../../shared/workspace.mjs";
 import { scopedPath } from "../data/paths.mjs";
@@ -17,9 +18,10 @@ const INTERNAL = Object.freeze({});
 const runThread = () => new AppError("这个会话属于协作流程的一次运行，由流程推进；请在运行页面查看或操作。", 403, "RUN_THREAD");
 
 // Product input scheduling only. Codex continues to own its Agent loop and context.
-export class MessageService {
+export class MessageService extends EventEmitter {
   // flowSteps：协作流程岗位任务的 workflow 解析函数（多 Agent 且声明了流程时由装配处提供）。
   constructor({ rpc, sessions, hub, config, store, queue, gate, permissionHub, files, flowSteps = null, usage = sessions.usage }) {
+    super();
     Object.assign(this, { rpc, sessions, hub, config, store, queue, gate, usage, permissionHub, files, flowSteps });
     if (!store) throw new Error("必须注入任务仓储。");
     this.backend = queue ? "postgres-outbox+redis" : "test";
@@ -81,7 +83,7 @@ export class MessageService {
     const principal = this.gate?.submission();
     const threadId = requireId(body.threadId, "会话 ID"),
       id = requireId(body.clientMessageId, "消息 ID"),
-      text = requireText(body.text);
+      text = requireText(body.text, "消息", internal && body.workflow === FLOW_STEP ? 128 * 1024 : 100000);
     const attachments = body.attachments ?? [];
     if (body.attachments === null) throw new AppError("attachments 必须是最多 4 个路径的数组。", 400);
     if (body.attachments !== undefined) await this.readAttachments(attachments, principal);
@@ -181,6 +183,22 @@ export class MessageService {
   // 编排层提交岗位任务：会话由编排层以运行主人身份在岗位 Agent 下新建；不经过 HTTP。
   submitStep({ threadId, clientMessageId, text, params }) {
     return this.submit({ threadId, clientMessageId, text, workflow: FLOW_STEP, params }, INTERNAL);
+  }
+  // 流程取消后停止尚未执行的岗位任务；已发送的 Turn 只尝试中断，结果仍由运行账本决定是否发布。
+  async stopStep({ taskId, threadId }) {
+    if (!taskId || !threadId) return;
+    if (this.rpc?.multi && !await this.rpc.onThread(threadId))
+      return this.rpc.withThread(threadId, () => this.stopStep({ taskId, threadId }));
+    return this.serial(threadId, async () => {
+      const job = await this.job(taskId);
+      if (!job || job.workflow !== FLOW_STEP || job.threadId !== threadId) return;
+      if (job.status === 'queued') await this.store.patch(taskId, { status: 'cancelled' }, ['queued']);
+      else if (executing.includes(job.status) && job.turnId) await this.rpc.request('turn/interrupt', { threadId, turnId: job.turnId });
+    });
+  }
+  stepOutcome(job, status) {
+    if (job.workflow === FLOW_STEP && ['completed', 'failed', 'interrupted', 'needs-review', 'unconfirmed', 'replica_missing', 'cancelled'].includes(status))
+      this.emit('stepOutcome', { userId: job.userId, params: job.params, taskId: job.id, status });
   }
   // 运行会话（conversations.run_id 非空）里的任务由编排层推进，用户不能在里面发消息或续跑队列；查看不受影响。
   async userThread(threadId) {
@@ -677,11 +695,13 @@ export class MessageService {
     }
     const knownRejection = Number.isInteger(error.code);
     // Hub may reject prepareInput before queued→starting; preserve terminal outcomes from late callbacks.
-    await this.store.patch(job.id, {
+    const status = sent && (error.uncertain || !knownRejection) ? "unconfirmed" : "failed";
+    const changed = await this.store.patch(job.id, {
       status:
-        sent && (error.uncertain || !knownRejection) ? "unconfirmed" : "failed",
+        status,
       error: error.message,
     }, sent ? ['starting', 'running', 'steering'] : ['queued', 'starting', 'running', 'steering']);
+    if (changed) this.stepOutcome(job, status);
     await this.store.pause(job.threadId);
   }
   async patchOutcome(job, fields, expected) {
@@ -689,7 +709,11 @@ export class MessageService {
     // 正常完成与提前完成都从这里推进；重做意见不能泄漏到下一步。
     if (fields.step !== undefined && fields.step !== (job.step || 0))
       fields = { ...fields, reviseCount: 0, ...(job.reviseCount > 0 ? { note: null } : {}) };
-    try { return await this.store.patch(job.id, fields, expected); }
+    try {
+      const changed = await this.store.patch(job.id, fields, expected);
+      if (changed) this.stepOutcome(job, fields.status);
+      return changed;
+    }
     catch (error) {
       if (error.code !== 'QUEUE_FULL' || fields.status !== 'queued') throw error;
       // Completion must not kill the executor when the next workflow step cannot queue.
@@ -783,6 +807,7 @@ export class MessageService {
       }
       if (agentId === undefined) await this.store.recoverOwner(error.message);
       else await this.store.recoverOwner(error.message, { id: agentId, isDefault: agentId === this.rpc.defaultAgentId });
+      this.emit('ownerLost', owner);
       this.hub.publish('fatal', { message: '该用户运行环境已停止，执行结果待核对。' }, null, owner);
     });
   }
