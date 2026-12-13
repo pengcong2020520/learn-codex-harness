@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
@@ -74,10 +75,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
-      - run: node stages/verify.mjs --docs-only
+      - run: npm run verify:docs
+      - name: 仓库规则测试
+        run: node --test scripts/tests/repo-policy.test.mjs
+      - name: Skill 副本、冻结范围与提交约束
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          REPO_STAGE_CORRECTION: ${{ contains(github.event.pull_request.labels.*.name, 'stage-correction') }}
+          REPO_PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            npm run repo:check -- --base "$BASE_SHA" --head "$HEAD_SHA" --branch "$HEAD_BRANCH"
+          else
+            npm run repo:check
+          fi
       - name: 隐私检查（本机路径、个人邮箱、公网 IP、密钥）
         run: |
           node --test scripts/privacy-check.test.mjs
