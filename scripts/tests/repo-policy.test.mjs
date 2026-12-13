@@ -31,8 +31,11 @@ function fixture(t) {
   write("docs/reports/2026-12-01/REPORT.md", "# 历史报告\n");
   git("init", "-q", "-b", "main");
   const base = commit("docs: 建立测试基线");
+  const checkEnvironment = { ...process.env };
+  delete checkEnvironment.REPO_PR_BODY;
+  delete checkEnvironment.REPO_STAGE_CORRECTION;
   const checkWithEnv = (env, ...args) => spawnSync(process.execPath, [path.join(root, "scripts/repo-policy.mjs"), ...args], {
-    cwd: root, encoding: "utf8", env: { ...process.env, ...env },
+    cwd: root, encoding: "utf8", env: { ...checkEnvironment, ...env },
   });
   const check = (...args) => checkWithEnv({}, ...args);
   return { root, write, git, commit, base, check, checkWithEnv };
@@ -91,7 +94,7 @@ test("PR 合并态从 head SHA 核对，跳过自动合并提交和合并态附�
   f.git("checkout", "-q", "main");
   f.write("stages/README.md", "# 主线导航\n");
   const base = f.commit("update main docs");
-  f.git("merge", "-q", "--no-ff", "--no-commit", "docs/teaching-fix");
+  f.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "merge", "-q", "--no-ff", "--no-commit", "docs/teaching-fix");
   f.write("stages/s00-sdk-quickstart/merge-only.md", "# 合并态附带文件\n");
   f.commit("Merge pull request #1 from docs/teaching-fix");
   assert.equal(f.check("--base", base, "--head", head, "--branch", "docs/teaching-fix").status, 0);
