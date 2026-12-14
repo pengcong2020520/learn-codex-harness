@@ -39,6 +39,7 @@ const plans = {
     ["course", "npm", ["run", "test:web"]],
     ["course", "npm", ["run", "course:check"]],
     ["stages", process.execPath, ["verify.mjs", "--docs-only"]],
+    [".", process.execPath, ["scripts/repo-policy.mjs"]],
     [".", process.execPath, ["--test", "scripts/privacy-check.test.mjs"]],
     [".", process.execPath, ["scripts/privacy-check.mjs"]],
   ],

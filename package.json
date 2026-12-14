@@ -14,6 +14,7 @@
     "doctor": "node scripts/doctor.mjs",
     "test": "node scripts/run-all.mjs test",
     "verify:docs": "node stages/verify.mjs --docs-only",
+    "repo:check": "node scripts/repo-policy.mjs",
     "privacy": "node scripts/privacy-check.mjs",
     "course:build": "npm --prefix course run course:build",
     "web": "npm --prefix course run web"

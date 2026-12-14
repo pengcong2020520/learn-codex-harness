@@ -6,7 +6,7 @@ AI 编码助手和贡献者在本仓库改代码与文档时遵守的工程规�
 
 - `app/`：持续开发的 Agent 服务与 CLI。内核的新功能和缺陷修复先落在这里。
 - `course/`：课程网站、教学工作台与 s03–s11 演示部署；独立无依赖 npm 项目。
-- `stages/`：教学快照，默认冻结。只有影响教学正确性的问题才回补到对应阶段；回补后必须在 `course` 下运行 `npm run course:build`，让课程里的源码摘录与哈希同步。
+- `stages/sNN-*/`：教学快照，默认冻结。只有影响教学正确性的问题才回补到对应阶段；回补后运行 `npm run course:build`，让课程里的源码摘录与哈希同步。
 - 阶段章节 README 的 `javascript` / `sql` 代码块必须逐行摘自本阶段源码（可省略行，用 `// …` 标注），`stages/verify.mjs` 会检查。
 - `docs/reports/`：带日期的分析报告，生成后不再修改；结论过期时写新报告。
 - 验证记录（`stages/verification.json`、`app/docs/verification/`、`course/web/verification*.json`）由脚本生成，不手工编辑。
@@ -21,9 +21,12 @@ AI 编码助手和贡献者在本仓库改代码与文档时遵守的工程规�
 | `fix/` | 缺陷修复 | `fix/steer-gate` |
 | `docs/` | 文档与课程内容 | `docs/s03-tools` |
 | `refactor/` | 不改变行为的结构调整 | `refactor/http-module` |
+| `test/` | 验证与测试 | `test/agent-boundaries` |
 | `chore/` | 构建、CI、依赖 | `chore/ci-cache` |
 
 一个分支只做一件事，保持小而可审查。
+
+PR 会自动检查分支名和中文 Conventional Commits 标题。`stages/sNN-*/` 默认冻结；确需修复教学正确性时，在 PR 正文单独写一行 `教学正确性修复：<原因>`，或请维护者加 `stage-correction` 标签，并运行 `npm run course:build`、`npm run verify:docs` 与 `npm --prefix course run course:check`。CI 会检查后两项，教学必要性由人审判断。`docs/reports/` 中已有的历史报告不可改写，新结论另写带日期的报告。本地可用 `npm run repo:check -- --base <基线提交> --branch <分支名>` 预检；PR 正文声明可通过 `REPO_PR_BODY` 环境变量传入。
 
 ## 提交信息
 
