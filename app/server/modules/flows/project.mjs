@@ -148,6 +148,29 @@ export function checkStaging(workspaceDir, runId, flow, node, attempt) {
   return { passed, checks, files, verdict, reason: passed ? null : checks.filter(check => !check.passed).map(check => check.detail).join("；") };
 }
 
+// 只从岗位本次输出视图读取已声明产物；HTTP 不接收文件路径，也不暴露服务器路径。
+export function readStagedArtifact(workspaceDir, runId, flow, node, attempt, artifact) {
+  if (!node.outputs.includes(artifact)) throw new AppError("产物不存在。", 404);
+  const view = postView(flow, node, runId, attempt);
+  const relative = `${view.outputs.directory}/${flow.artifacts[artifact]}`;
+  let content;
+  try { content = readCapped(locate(workspaceDir, relative)); }
+  catch { throw new AppError("产物不存在或无法读取，请核对这次尝试。", 404); }
+  const format = extension(relative), binary = ["png", "jpeg", "webp", "mp4"].includes(format);
+  if (binary) return { artifact, format, encoding: "base64", content: content.toString("base64") };
+  try { return { artifact, format, encoding: "utf8", content: new TextDecoder("utf-8", { fatal: true }).decode(content) }; }
+  catch { throw new AppError("产物不是合法 UTF-8，请核对这次尝试。", 404); }
+}
+
+// 发布标记已写而进程退出时只比较目标文件；全部匹配才能补记账本，任何不一致都留给人核对。
+export function publishedMatches(workspaceDir, runId, flow, files) {
+  const root = projectPaths(runId).artifacts;
+  return files.every(item => {
+    try { return sha256(readCapped(locate(workspaceDir, `${root}/${flow.artifacts[item.artifact]}`))) === item.sha256; }
+    catch { return false; }
+  });
+}
+
 // 发布：先把暂存文件读出、核对哈希后写进运行目录里的临时目录，再逐个原子改名到 artifacts/。
 // 被替换的旧文件先挪进临时目录；任何一步失败都把已改名的换回去，换不回去就抛出，由调用方标"待核对"。
 // 旧版本不另存：每次尝试的暂存目录原样保留，就是按尝试号留档的历史版本。

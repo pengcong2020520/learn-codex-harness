@@ -8,7 +8,7 @@
 | 设计 `designer` | 按 PRD 画低保真线框；页面做好后对照 PRD 巡查，给出通过或打回的结论 | wireframe、page-review |
 | 开发 `developer` | 按 PRD 和线框写自包含的静态网页，按巡查意见修改 | build-page |
 
-三个包都按本体格式 1.3 编写：角色含立场与规程，每个 Skill 都有触发条件、执行步骤、正反例和验收清单；对话出口和岗位出口（`exits.chat`、`exits.post`）都开放。它们共用 `app/workspace` 工作区，各自的资料源和产物目录互不相通：非默认 Agent 的目录在用户工作区的 `agents/<id>/` 下。这里在对话里分别使用它们；让三者按流程接力、交付彼此的产物，是协作流程（编排层）要做的事。
+三个包都按本体格式 1.3 编写：角色含立场与规程，每个 Skill 都有触发条件、执行步骤、正反例和验收清单；对话出口和岗位出口（`exits.chat`、`exits.post`）都开放。它们共用 `app/workspace` 工作区，各自的资料源和产物目录互不相通：非默认 Agent 的目录在用户工作区的 `agents/<id>/` 下。协作流程会在每次运行的项目目录里交接和发布岗位产物。
 
 ## 检查与启用
 
@@ -32,12 +32,10 @@ npm run agent:use -- agents/studio/agent.json examples/web-team/product/agent.js
 
 ## 协作流程
 
-`flows/web-squad/flow.json` 把三个 Agent 排成一条流水线：产品写 PRD → 你确认 → 设计画线框 → 开发做页面 → 设计对照 PRD 巡查（不通过就返工，最多两次）→ 你验收。注册表的 `flows` 已经列出它，`npm run flow:check -- examples/web-team/project.json` 可以检查。格式见 [协作流程](../../docs/flows.md)；服务端执行流程尚未提供，目前只做声明与检查。
+`flows/web-squad/flow.json` 把三个 Agent 排成一条流水线：产品写 PRD → 你确认 → 设计画线框 → 开发做页面 → 设计对照 PRD 巡查（不通过就返工，最多两次）→ 你验收。注册表的 `flows` 已经列出它，`npm run flow:check -- examples/web-team/project.json` 可以检查。格式和 `/runs` 接口见 [协作流程](../../docs/flows.md)。
 
 ## 试一试
 
-1. 在网页侧栏选「产品」，描述一个想法（例如社区读书会的报名页），得到一份 PRD。
-2. 在产物列表里打开这份 PRD，复制全文；切到「设计」，把它粘贴进对话（或存成 `.md` 文件上传），请设计画线框；再切到「开发」，同样交给它，请开发做页面。
-3. 线框和页面都能在产物列表里预览。
-
-三个 Agent 看不到彼此的目录，产物只能由你手工搬运，而且只有 PRD 这样的文本能搬：线框和页面是 HTML，上传只接受 md、txt 和图片，产物列表也只提供预览；巡查用的 page-review 拿不到页面文件，在对话里基本用不上。把这些交接交给服务端按流程完成，正是协作流程要解决的问题。
+1. 按[协作流程](../../docs/flows.md#运行-api)创建 `web-squad` 运行，把想做的网页写在 `input` 里。
+2. 读取 `GET /runs/:id`；状态到 `waiting` 时，查看 `steps/write_prd/1/artifacts/prd` 暂存产物，按 PRD 内容批准或写意见打回。
+3. 第二次到 `waiting` 时，查看页面与巡查结论；验收批准后运行到 `completed`，已发布产物列在 `artifacts` 中。

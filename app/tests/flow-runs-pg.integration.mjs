@@ -36,6 +36,7 @@ test('运行：创建、读取、列表只看自己的；状态迁移带期望�
   assert.deepEqual(run.agentVersions, versions);
   assert.equal((await ledger.get(run.id)).input, '读书会报名页');
   assert.deepEqual((await ledger.list()).map(item => item.id), [run.id]);
+  assert.deepEqual(await ledger.recoverable(), [{ ownerId: scope.ownerId, id: run.id }]);
   const foreign = new RunLedger(pool, { ...scope, ownerId: randomUUID() });
   assert.equal(await foreign.get(run.id), undefined);
   assert.deepEqual(await foreign.list(), []);
@@ -45,6 +46,7 @@ test('运行：创建、读取、列表只看自己的；状态迁移带期望�
   assert.equal(results.filter(Boolean).length, 1);
   const waiting = await ledger.get(run.id);
   assert.deepEqual([waiting.status, waiting.cursor, waiting.finishedAt], ['waiting', 'confirm_prd', null]);
+  assert.deepEqual(await ledger.recoverable(), [], '等待主人拍板的关口不重新派发');
   const invalid = await ledger.invalidate(run.id, 'Agent product 的版本已变化，请重新开始运行。');
   assert.deepEqual([invalid.status, invalid.reason], ['invalidated', 'Agent product 的版本已变化，请重新开始运行。']);
   assert.ok(invalid.finishedAt);
@@ -60,6 +62,11 @@ test('步骤：尝试号递增，绑定任务与会话，结束带期望状态�
   await assert.rejects(() => ledger.startStep({ runId: run.id, node: 'write_prd', attempt: 1, lineage: 'L1' }), /duplicate key/);
   assert.equal(await ledger.nextAttempt(run.id, 'write_prd'), 2);
   assert.equal((await ledger.bindStep(run.id, 'write_prd', 1, { taskId: 'task-1', threadId: 'thread-1' })).taskId, 'task-1');
+  assert.equal(await ledger.bindStep(run.id, 'write_prd', 1, { taskId: 'task-2', threadId: 'thread-2' }), null, '绑定后不能换任务 ID');
+  const started = await ledger.publishPhase(run.id, 'write_prd', 1, 'started');
+  assert.ok(started.publishStartedAt && !started.publishFinishedAt);
+  assert.equal(await ledger.publishPhase(run.id, 'write_prd', 1, 'started'), null, '发布起点只记录一次');
+  assert.ok((await ledger.publishPhase(run.id, 'write_prd', 1, 'finished')).publishFinishedAt);
   const checks = [{ id: 'file-exists', passed: true, detail: '1 个产物' }];
   const passed = await ledger.finishStep(run.id, 'write_prd', 1, { status: 'passed', checks });
   assert.deepEqual([passed.status, passed.checks], ['passed', checks]);
@@ -73,11 +80,36 @@ test('步骤：尝试号递增，绑定任务与会话，结束带期望状态�
   assert.equal(await foreign.startStep({ runId: run.id, node: 'build', attempt: 1, lineage: 'x' }), null, '别人的运行不能写步骤');
 });
 
+test('待核对：步骤和运行在同一事务停下，恢复列表不再派发', async t => {
+  const { ledger, create } = await setup(t);
+  const run = await create();
+  const step = await ledger.startStep({ runId: run.id, node: 'write_prd', attempt: 1, lineage: 'L1' });
+  const checks = [{ id: 'file-exists', label: '产物文件存在', passed: false }];
+  const stopped = await ledger.halt(run.id, '暂存产物检查未通过。', step, checks);
+  assert.equal(stopped.status, 'needs-review');
+  assert.deepEqual((await ledger.step(run.id, 'write_prd', 1)).checks, checks);
+  assert.equal((await ledger.step(run.id, 'write_prd', 1)).status, 'needs-review');
+  assert.deepEqual(await ledger.recoverable(), []);
+  assert.equal(await ledger.halt(run.id, '重复停下。', step, checks), null);
+});
+
+test('取消：运行与正在执行的尝试同时落账', async t => {
+  const { ledger, create } = await setup(t);
+  const run = await create();
+  const step = await ledger.startStep({ runId: run.id, node: 'write_prd', attempt: 1, lineage: 'L1' });
+  const cancelled = await ledger.cancel(run.id, run, { ...run, status: 'cancelled' }, step);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal((await ledger.step(run.id, 'write_prd', 1)).status, 'cancelled');
+  assert.deepEqual(await ledger.recoverable(), []);
+});
+
 test('产物：每次发布版本递增，最新版本按产物取；决议与状态同一事务，过期的拍板不写入', async t => {
   const { ledger, create } = await setup(t);
   const run = await create();
   const sha = n => String(n).repeat(64);
   assert.deepEqual((await ledger.recordArtifacts(run.id, 'write_prd', 1, [{ artifact: 'prd', sha256: sha(1) }])).map(item => item.version), [1]);
+  assert.deepEqual((await ledger.recordArtifacts(run.id, 'write_prd', 1, [{ artifact: 'prd', sha256: sha(1) }])).map(item => item.version), [1], '重启补记同一尝试不增加版本');
+  await assert.rejects(() => ledger.recordArtifacts(run.id, 'write_prd', 1, [{ artifact: 'prd', sha256: sha(3) }]), error => error.status === 409);
   await ledger.recordArtifacts(run.id, 'write_prd', 2, [{ artifact: 'prd', sha256: sha(2) }]);
   const latest = await ledger.artifacts(run.id);
   assert.deepEqual(latest.map(item => [item.artifact, item.version, item.sha256, item.attempt]), [['prd', 2, sha(2), 2]]);
